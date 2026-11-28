@@ -872,20 +872,29 @@ ipcMain.handle('game:openSaveDir', async (e, id, target) => {
 });
 
 /**
- * 存档位置在线查询：存档资料站（PCGamingWiki 等）都是英文站，
- * 统一用英文名检索——中文名在这些站点基本搜不到结果。
+ * 存档位置在线查询：默认去 SteamDB（有 appid 直接开该游戏详情页，没有则用英文名站内搜索）。
+ * 存档资料站只认英文，统一用英文名检索；engine='search' 时退回 Bing 网页搜索兜底。
  */
 ipcMain.handle('game:searchSaveOnline', async (e, id, engine) => {
   const game = lastGames.find(g => g.id === id) || store.getManualGames().find(g => g.id === id);
   if (!game) return { ok: false, message: '未找到该游戏' };
   const term = String(game.nameEn || '').trim() || String(game.name || '').trim();
   if (!term) return { ok: false, message: '该游戏没有可用名称，无法查询' };
-  const url = engine === 'search'
-    ? 'https://www.bing.com/search?q=' + encodeURIComponent(term + ' save game file location')
-    : 'https://www.pcgamingwiki.com/w/index.php?search=' + encodeURIComponent(term) + '&title=Special%3ASearch&go=Go';
+  const appid = String(game.appid || '').trim();
+  let url, usedEngine;
+  if (engine === 'search') {
+    url = 'https://www.bing.com/search?q=' + encodeURIComponent(term + ' save game file location');
+    usedEngine = 'search';
+  } else if (/^\d+$/.test(appid)) {
+    url = 'https://steamdb.info/app/' + appid + '/';
+    usedEngine = 'steamdb';
+  } else {
+    url = 'https://steamdb.info/search/?a=app&q=' + encodeURIComponent(term);
+    usedEngine = 'steamdb';
+  }
   try {
     await shell.openExternal(url);
-    return { ok: true, term, url, engine: engine === 'search' ? 'search' : 'pcgamingwiki' };
+    return { ok: true, term, url, engine: usedEngine };
   } catch (err) {
     return { ok: false, message: '打开浏览器失败：' + err.message };
   }

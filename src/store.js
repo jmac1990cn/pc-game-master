@@ -95,7 +95,15 @@ function getConfig() {
 }
 
 function getSettings() {
-  return getConfig().settings;
+  const s = getConfig().settings;
+  // 这 4 项已固化为默认行为、不再出现在设置界面：无论历史配置里是否被关掉，一律强制开启。
+  s.trimMemory = true;
+  s.minimizeOnLaunch = true;
+  s.restoreBigScreenOnExit = true;
+  s.focusGameOnLaunch = true;
+  // SteamGridDB API Key 功能已取消：清空历史残留，改由浏览器直接打开官网。
+  s.steamGridDbKey = '';
+  return s;
 }
 
 function setSettings(patch) {

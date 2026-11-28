@@ -175,7 +175,7 @@
             <span data-page-node-id="mnzut2qcFeqoGns8fF8XAz">自定义背景图（本地图片，或从 SteamGridDB 在线挑图）</span>
             <div class="row" data-page-node-id="QYDXP1RP6RAfpwzP0mxgAK">
               <button id="pickBgBtn" data-page-node-id="ZGeyDA2YQM0lh1M8KqUhky">🖼 本地背景</button>
-              <button id="manageGridBg">🎨 SteamGridDB 背景</button>
+              <button id="manageGridBg">🎨 SteamGridDB 官网</button>
               <button id="clearBgBtn" data-page-node-id="RrEmn7iFR6SGTHIiKrgi9C">清除</button>
             </div>
             <span class="hint" id="bgPath" data-page-node-id="CjXeySgZGENfI7jFSOLzyk"></span>
@@ -250,7 +250,7 @@
             <span>存档目录（留空则自动探测；也可手动指定，一键直达）</span>
             <div class="row">
               <button id="manageSaveDir">💾 打开存档目录</button>
-              <button id="manageSaveSearch">🌐 在线查询</button>
+              <button id="manageSaveSearch">🌐 SteamDB 查询</button>
               <button id="pickSaveDir">选择目录</button>
               <button id="clearSaveDir">清除</button>
             </div>
@@ -282,10 +282,6 @@
         <!-- 分页 1：常规 -->
         <div class="tab-pane active" data-pane="general">
           <label class="field check"><input type="checkbox" id="setLogin" /> 开机自动启动</label>
-          <label class="field check"><input type="checkbox" id="setTrim" /> 启动游戏后释放内存（卸掉图片缓存并强制回收，推荐）</label>
-          <label class="field check"><input type="checkbox" id="setMinimize" /> 启动游戏后自动最小化本窗口（把资源让给游戏）</label>
-          <label class="field check"><input type="checkbox" id="setRestoreBigScreen" /> 游戏结束后恢复大屏模式（窗口从最小化还原并切回大屏）</label>
-          <label class="field check"><input type="checkbox" id="setFocusGame" /> 游戏窗口出现后自动切到最前端（游戏启动慢、或平台客户端先起时，不会被压在后面）</label>
           <label class="field check"><input type="checkbox" id="setScreensaver" /> 空闲时启动屏保（轮播已安装游戏的背景图）</label>
           <label class="field inline"><span>无操作</span><input type="number" id="setScreensaverMin" min="1" max="120" step="1" value="3" /><span>分钟后启动屏保</span></label>
           <div class="mem-row">
@@ -332,9 +328,6 @@
         </div>
         <!-- 分页 4：资料 -->
         <div class="tab-pane" data-pane="meta">
-          <label class="field"><span>SteamGridDB API Key（可选，免费申请于 steamgriddb.com/api，用于抓取徽标/高清背景）</span>
-            <input type="text" id="setGridKey" placeholder="留空则使用 Steam CDN 直链" />
-          </label>
           <label class="field check"><input type="checkbox" id="setCacheImg" /> 将封面/背景/徽标缓存到本地（离线可用）</label>
           <div class="mem-row">
             <span id="metaInfo" class="hint">信息库：读取中…</span>
@@ -456,7 +449,7 @@
       <div class="hint" id="saveSearchHint"></div>
       <div class="modal-foot">
         <button id="savePickManual">手动指定目录…</button>
-        <button id="saveSearchWiki" class="primary">🌐 在线查询存档位置</button>
+        <button id="saveSearchWiki" class="primary">🌐 SteamDB 查询</button>
         <button id="saveSearchWeb">🔍 网页搜索</button>
       </div>
     </div>

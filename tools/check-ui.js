@@ -100,7 +100,7 @@ srcReqs.forEach(([name, src, re]) => {
 });
 
 // 设置开关读写一致（index.html 有 id；app.js 打开设置时读取、保存时写回）
-const cfgIds = ['setTrim', 'setMinimize', 'setRestoreBigScreen', 'setStartPlatform', 'setSwitchAudio', 'setFocusGame', 'setScreensaver'];
+const cfgIds = ['setStartPlatform', 'setSwitchAudio', 'setScreensaver', 'setCacheImg'];
 const htmlSrc = read('renderer/index.html');
 let cfgFail = 0;
 lines.push('');

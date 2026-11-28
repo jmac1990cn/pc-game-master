@@ -793,40 +793,16 @@ async function setBgFromLocal(id, localPath) {
 }
 
 /** 从 SteamGridDB 选背景图（管理弹窗内调用） */
-async function openBgPicker() {
+/** SteamGridDB 背景：不再用 API Key 在应用内抓图，直接用游戏名打开官网搜索页 */
+function openBgPicker() {
   const id = manageId || detailId;
   const g = games.find(x => x.id === id);
   if (!g) { showStatus('请先打开「管理」再选背景'); return; }
-  $('bgPickerTitle').textContent = g.name;
-  $('bgGrid').innerHTML = '';
-  $('bgPickerHint').textContent = '正在向 SteamGridDB 查询…';
-  $('bgPickerOpenWeb').dataset.term = g.name;
-  showModal('bgPickerModal');
-
-  const r = await window.api.searchBackgrounds(g.name);
-  if (!r.ok) {
-    if (r.message === 'no-key') {
-      $('bgPickerHint').textContent = '未配置 SteamGridDB API Key（设置里可填），点下方按钮直接打开官网搜索。';
-    } else {
-      $('bgPickerHint').textContent = r.message || '未找到候选背景图。点下方按钮去官网搜索。';
-    }
-    return;
-  }
-  $('bgPickerHint').textContent = `共 ${r.list.length} 张候选，点击任意一张即设为《${g.name}》的背景。`;
-  r.list.forEach(item => {
-    const div = document.createElement('div');
-    div.className = 'bg-cell';
-    div.innerHTML = `<img src="${item.url}" loading="lazy" alt="" />
-      <div class="bg-meta">${item.width}×${item.height}${item.author ? ' · ' + escapeHtml(item.author) : ''}</div>`;
-    div.addEventListener('click', async () => {
-      await setBgFromUrl(id, item.url);
-      hideModal('bgPickerModal');
-      await refreshList();
-      refreshManagePreview();
-      showStatus('背景已更新');
-    });
-    $('bgGrid').appendChild(div);
-  });
+  const term = String(g.nameEn || g.name || '').trim();
+  if (!term) { showStatus('该游戏没有可用名称，无法打开 SteamGridDB'); return; }
+  const url = 'https://www.steamgriddb.com/search/grids?term=' + encodeURIComponent(term);
+  window.api.openExternal(url);
+  showStatus(`已在浏览器打开 SteamGridDB：${term}`);
 }
 
 /** 重新同步管理弹窗的背景预览与路径（选图/清除后调用） */
@@ -880,7 +856,7 @@ function refreshSaveSearchHint(id) {
   const g = games.find(x => x.id === id);
   const term = String((g && (g.nameEn || g.name)) || '').trim();
   $('saveSearchHint').textContent = term
-    ? `在线查询将以「${term}」检索（存档资料站均为英文站）：PCGamingWiki 收录各游戏存档路径，网页搜索作为兜底。`
+    ? `在线查询将以「${term}」打开 SteamDB（有 Steam appid 直达游戏详情页，否则站内搜索）；网页搜索作为兜底。`
     : '该游戏暂无英文名，在线查询可能不准；可先在「管理」里填 Steam appid 抓取英文名。';
 }
 
@@ -1011,12 +987,7 @@ async function openSettings() {
   $('setXbox').checked = s.scanXbox !== false;
   $('setXboxApps').checked = s.scanXboxApps !== false;
   $('setLogin').checked = !!s.openAtLogin;
-  $('setGridKey').value = s.steamGridDbKey || '';
   $('setCacheImg').checked = s.cacheImages !== false;
-  $('setTrim').checked = s.trimMemory !== false;
-  $('setMinimize').checked = s.minimizeOnLaunch !== false;
-  $('setRestoreBigScreen').checked = s.restoreBigScreenOnExit !== false;
-  $('setFocusGame').checked = s.focusGameOnLaunch !== false;
   $('setScreensaver').checked = s.screensaverOnIdle !== false;
   $('setScreensaverMin').value = String(s.screensaverIdleMin || 3);
   $('setStartPlatform').checked = s.startPlatformFirst !== false;
@@ -1093,12 +1064,7 @@ async function saveSettings() {
     scanXboxApps: $('setXboxApps').checked,
     battleNetLauncher: currentBnetPath || '',
     openAtLogin: $('setLogin').checked,
-    steamGridDbKey: $('setGridKey').value.trim(),
     cacheImages: $('setCacheImg').checked,
-    trimMemory: $('setTrim').checked,
-    minimizeOnLaunch: $('setMinimize').checked,
-    restoreBigScreenOnExit: $('setRestoreBigScreen').checked,
-    focusGameOnLaunch: $('setFocusGame').checked,
     screensaverOnIdle: $('setScreensaver').checked,
     screensaverIdleMin: Math.min(120, Math.max(1, Number($('setScreensaverMin').value) || 3)),
     startPlatformFirst: $('setStartPlatform').checked,
@@ -1587,7 +1553,7 @@ function bindEvents() {
 
   // 管理弹窗 · 存档目录
   $('manageSaveDir').addEventListener('click', () => openGameSave(manageId));
-  $('manageSaveSearch').addEventListener('click', () => searchSaveOnline(manageId, 'pcgamingwiki'));
+  $('manageSaveSearch').addEventListener('click', () => searchSaveOnline(manageId, 'steamdb'));
   $('pickSaveDir').addEventListener('click', async () => {
     const p = await window.api.selectFolder();
     if (!p) return;
@@ -1649,7 +1615,7 @@ function bindEvents() {
   });
 
   // 存档弹窗 · 在线查询（英文名检索）
-  $('saveSearchWiki').addEventListener('click', () => searchSaveOnline(saveTargetId, 'pcgamingwiki'));
+  $('saveSearchWiki').addEventListener('click', () => searchSaveOnline(saveTargetId, 'steamdb'));
   $('saveSearchWeb').addEventListener('click', () => searchSaveOnline(saveTargetId, 'search'));
   $('pickTrainerBtn').addEventListener('click', async () => {
     const p = await window.api.selectExe();
