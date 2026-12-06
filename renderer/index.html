@@ -30,15 +30,40 @@
         <button id="modeBtn" title="切换桌面/全屏模式（F10）">🗔 桌面模式</button>
         <button id="settingsBtn" title="设置" data-page-node-id="IK9tC0JfxQGtxAAjtfkRmj">⚙ 设置</button>
         <div class="power-wrap" id="powerWrap">
-          <button id="powerBtn" class="power-btn" title="电源：重启 / 关闭 / 关机">⏻</button>
-          <div class="power-menu" id="powerMenu" hidden>
-            <button data-power="restart">🔄 重启 PC Game Master</button>
-            <button data-power="quit">✕ 关闭 PC Game Master</button>
-            <button data-power="shutdown" class="danger">⏻ 关机（延迟 10 秒）</button>
-          </div>
+          <button id="powerBtn" class="power-btn" title="电源：重启 / 关闭 / 关机（手柄 View 键一键呼出）">⏻</button>
         </div>
       </div>
     </header>
+
+    <!-- 电源菜单：屏幕居中的模态卡片（鼠标点右上角电源按钮 / 手柄 View 键呼出） -->
+    <div class="power-menu" id="powerMenu" hidden>
+      <div class="power-card" role="dialog" aria-label="电源菜单">
+        <div class="power-head">
+          <span class="power-title">电源</span>
+          <span class="power-sub">选择要执行的操作</span>
+        </div>
+        <div class="power-list">
+          <button data-power="restart">
+            <span class="power-ico">🔄</span>
+            <span class="power-meta"><b>重启</b><i>重新启动 PC Game Master，配置与记录都保留</i></span>
+          </button>
+          <button data-power="quit">
+            <span class="power-ico">✕</span>
+            <span class="power-meta"><b>关闭</b><i>退出 PC Game Master，正在运行的游戏不受影响</i></span>
+          </button>
+          <button data-power="shutdown" class="danger">
+            <span class="power-ico">⏻</span>
+            <span class="power-meta"><b>关机</b><i>延迟 10 秒执行，期间可取消</i></span>
+          </button>
+        </div>
+        <div class="power-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+          <span><kbd>A</kbd> 确定</span>
+          <span><kbd>B</kbd> 返回</span>
+          <span><kbd>Esc</kbd> 关闭</span>
+        </div>
+      </div>
+    </div>
 
     <!-- 舞台：背景 + 网格 -->
     <main class="stage" id="stage" data-page-node-id="EdGSSm4rGUCEGIyIBduEVp">
@@ -288,6 +313,10 @@
             <span id="memInfo" class="hint">内存占用：读取中…</span>
             <button id="trimMemoryBtn">立即释放内存</button>
           </div>
+          <div class="mem-row">
+            <span class="hint">手柄没反应？先自检：确认程序到底有没有收到手柄输入。</span>
+            <button id="gamepadSelfTest">🎮 手柄自检</button>
+          </div>
         </div>
         <!-- 分页 2：平台与扫描 -->
         <div class="tab-pane" data-pane="platform">
@@ -481,6 +510,21 @@
       <div class="modal-foot">
         <button data-close>取消</button>
         <button id="powerConfirm" class="primary danger">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 手柄自检：区分「程序没收到手柄」与「输入被系统层转成鼠标键盘」 -->
+  <div class="modal" id="gamepadModal" hidden>
+    <div class="modal-card" style="width:min(580px,94vw)">
+      <div class="modal-head">
+        <h2>🎮 手柄自检</h2>
+        <button class="close" data-close>✕</button>
+      </div>
+      <div class="hint" id="gamepadHint">正在检测…</div>
+      <div class="gp-list" id="gamepadList"></div>
+      <div class="modal-foot">
+        <button data-close class="primary">关闭</button>
       </div>
     </div>
   </div>

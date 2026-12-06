@@ -41,7 +41,9 @@ const mustBind = ['powerBtn', 'powerMenu', 'powerConfirm', 'cancelShutdownBtn',
   // 详情页 DLC 管理：折叠开关 + 手动更新 + 在线搜索，绑定不能掉
   'dlcToggle', 'dlcSearchBtn', 'dlcRefresh',
   // 管理弹窗 · 一键读取 Steam 启动项
-  'pullSteamArgs'];
+  'pullSteamArgs',
+  // 手柄自检（诊断输入是否被系统层转成鼠标键盘）
+  'gamepadSelfTest'];
 let bindFail = 0;
 lines.push('');
 lines.push('关键按钮事件绑定:');
@@ -51,24 +53,44 @@ mustBind.forEach(id => {
   lines.push('  ' + (bound ? 'OK  ' : 'MISS') + '  ' + id);
 });
 
-// 详情页手柄/键盘焦点：函数 + 两处调用点（手柄分支 / 键盘分支）必须齐全
+// 详情页手柄/键盘焦点：函数 + 调用点必须齐全
 const css = read('renderer/style.css');
 const focusReqs = [
   ['focusDetailAction 定义', /function focusDetailAction\s*\(/],
   ['moveDetailFocus 定义', /function moveDetailFocus\s*\(/],
   ['activateDetailAction 定义', /function activateDetailAction\s*\(/],
   ['clearDetailFocus 定义', /function clearDetailFocus\s*\(/],
-  ['详情页手柄方向键移动焦点', /moveDetailFocus\(-1\)[\s\S]{0,80}moveDetailFocus\(1\)/],
-  ['详情页手柄 A 触发焦点按钮', /if \(detailOpen\) activateDetailAction\(\)/],
   ['详情页键盘方向键移动焦点', /e\.key === 'ArrowRight'[\s\S]{0,80}moveDetailFocus\(1\)/],
   ['详情页键盘 Enter 触发焦点按钮', /'Enter'\)\s*\{\s*activateDetailAction\(\)/],
   ['.focused 高亮样式', /\.detail-actions button\.focused\s*\{/],
+];
+
+// 手柄统一层级导航：5 层判定 + 方向键移动 / A 进下一级 / B 返回上一级，四者缺一不可
+const navReqs = [
+  ['activeLayer 统一层级判定', /function activeLayer\s*\(/],
+  ['层级含 shutdown/power/modal/detail/grid', /'shutdown'[\s\S]{0,400}'grid'/],
+  ['navigateFocus 按层移动高亮', /function navigateFocus\s*\(/],
+  ['navigateFocus 分派到各层焦点函数', /movePowerFocus[\s\S]{0,500}moveDetailFocus[\s\S]{0,300}move\(step, 0\)/],
+  ['advanceLayer A 进下一级', /function advanceLayer\s*\(/],
+  ['A 网格→详情', /openDetail\(filtered\[selectedIndex\]\)/],
+  ['A 详情触发高亮按钮', /case 'detail':\s*activateDetailAction\(\)/],
+  ['backLayer B 返回上一级', /function backLayer\s*\(/],
+  ['B 详情→网格', /case 'detail': closeDetail\(\)/],
+  ['B 弹窗关闭回上层', /firstCloseBtn\(\)[\s\S]{0,120}closeAllModals\(\)/],
+  ['手柄循环用 A/B 统一动作', /if \(hit\(0\)\) advanceLayer\(\)[\s\S]{0,80}if \(hit\(1\)\) backLayer\(\)/],
 ];
 let focusFail = 0;
 lines.push('');
 lines.push('详情页手柄/键盘焦点:');
 focusReqs.forEach(([name, re]) => {
   const ok = re.test(name.includes('.focused') ? css : js);
+  if (!ok) focusFail++;
+  lines.push('  ' + (ok ? 'OK  ' : 'MISS') + '  ' + name);
+});
+lines.push('');
+lines.push('手柄统一层级导航 (A 进下一级 / B 返回上一级):');
+navReqs.forEach(([name, re]) => {
+  const ok = re.test(js);
   if (!ok) focusFail++;
   lines.push('  ' + (ok ? 'OK  ' : 'MISS') + '  ' + name);
 });
@@ -530,9 +552,30 @@ steamRemoved.forEach(([name, src, re]) => {
 
 process.stdout.write(lines.join('\n') + '\n');
 
+// 手柄自检：区分「手柄没连」「程序收不到手柄（被 Steam 输入/映射工具接管）」
+const gpReqs = [
+  ['设置里有手柄自检按钮 #gamepadSelfTest', html, /id="gamepadSelfTest"/],
+  ['手柄自检面板 #gamepadModal 存在', html, /id="gamepadModal"/],
+  ['自检面板开关函数 openGamepadCheck', js, /function\s+openGamepadCheck\s*\(/],
+  ['自检面板实时渲染 renderGamepadCheck', js, /function\s+renderGamepadCheck\s*\(/],
+  ['自检为空时指出问题在系统层', js, /系统层/],
+  ['自检面板打开时 A 不误触动作（只观察按键）', js, /gamepadModal'\)\.hidden\)\s*\{[\s\S]{0,120}continue;/],
+  ['手柄连接/断开有提示', js, /addEventListener\('gamepadconnected'/],
+];
+let gpFail = 0;
+lines.push('');
+lines.push('手柄自检（系统层映射诊断）:');
+gpReqs.forEach(([name, src, re]) => {
+  const ok = re.test(src);
+  if (!ok) gpFail++;
+  lines.push('  ' + (ok ? 'OK  ' : 'MISS') + '  ' + name);
+});
+
+process.stdout.write(lines.join('\n') + '\n');
+
 const fail = missing.length > 0 || bindFail > 0 || badCh.length > 0 || focusFail > 0
   || srcFail > 0 || cfgFail > 0 || tabFail > 0 || layoutFail > 0
   || launchFail > 0 || audioFail > 0 || metaFail > 0 || screenFail > 0 || guideFail > 0
-  || homeFail > 0 || emuFail > 0 || steamFail > 0 || dlcFail > 0;
+  || homeFail > 0 || emuFail > 0 || steamFail > 0 || dlcFail > 0 || gpFail > 0;
 process.stdout.write('\n' + (fail ? 'CHECK FAILED' : 'ALL OK') + '\n');
 process.exit(fail ? 1 : 0);

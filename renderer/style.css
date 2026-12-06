@@ -338,7 +338,26 @@ body:not(.desktop-mode) .tile.selected:hover { transform: translateY(-8px) scale
   transform: translateY(-1px);
 }
 .modal-foot button.primary.focused { background: #2a7dff; }
-.power-menu button.danger.focused { color: #fff; background: var(--danger); border-color: var(--danger); }
+
+/* 电源卡片：焦点用「整块淡蓝底 + 图标点亮」，比整块纯色更适合带副标题的列表 */
+.power-menu .power-list button.focused {
+  background: rgba(79,157,255,.16);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59,130,246,.5), 0 10px 26px rgba(0,0,0,.45);
+}
+.power-menu .power-list button.focused .power-ico {
+  background: rgba(79,157,255,.34);
+  color: #fff;
+}
+.power-menu .power-list button.danger.focused {
+  background: rgba(255,91,110,.16);
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px rgba(255,91,110,.5), 0 10px 26px rgba(0,0,0,.45);
+}
+.power-menu .power-list button.danger.focused .power-ico {
+  background: var(--danger);
+  color: #fff;
+}
 
 /* 游戏攻略：详情页内置的「打开外部浏览器查攻略」按钮组 */
 .detail-guides { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
@@ -431,6 +450,16 @@ body:not(.desktop-mode) .tile.selected:hover { transform: translateY(-8px) scale
   padding: 10px 0 12px; margin-top: 4px; border-top: 1px solid var(--border);
 }
 .mem-row .hint { flex: 1; min-width: 0; }
+
+/* 手柄自检面板：列表为空 = 程序没收到手柄（输入被系统层转成鼠标键盘） */
+.gp-list { display: flex; flex-direction: column; gap: 8px; max-height: 44vh; overflow: auto; margin: 10px 0; }
+.gp-item { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+.gp-item .gp-name { font-size: 13px; font-weight: 600; word-break: break-all; }
+.gp-item .gp-meta { font-size: 11px; color: var(--muted); margin-top: 3px; word-break: break-all; }
+.gp-btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+.gp-btn { min-width: 22px; text-align: center; padding: 1px 5px; border-radius: 5px;
+  font-size: 11px; color: var(--muted); background: rgba(255,255,255,.06); border: 1px solid var(--border); }
+.gp-btn.on { color: #fff; background: var(--accent-2); border-color: var(--accent); }
 .mem-row button {
   flex: 0 0 auto; padding: 7px 14px; border-radius: 9px; cursor: pointer; font-size: 12px;
   color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
@@ -493,23 +522,95 @@ body:not(.desktop-mode) .tile.selected:hover { transform: translateY(-8px) scale
   color: var(--danger);
   background: rgba(12,16,24,.85) !important;
 }
+
+/* ===================== 电源菜单（屏幕居中的模态卡片） ===================== */
 .power-menu {
-  position: absolute; top: calc(100% + 8px); right: 0; z-index: 40;
-  min-width: 190px; padding: 6px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  box-shadow: 0 16px 44px rgba(0,0,0,.55);
-  display: flex; flex-direction: column; gap: 2px;
+  /* z-index 要高于详情页(120)与弹窗(100)，才能在任何层用 View 呼出并居中显示 */
+  position: fixed; inset: 0; z-index: 130;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(4,7,12,.58);
+  backdrop-filter: blur(6px);
+  animation: powerFade .16s ease-out;
 }
 .power-menu[hidden] { display: none; }
-.power-menu button {
-  display: block; width: 100%; text-align: left;
-  padding: 10px 12px; border-radius: 8px; border: none;
-  background: transparent; color: var(--text); cursor: pointer;
-  font-size: 13px; text-shadow: none;
+
+.power-card {
+  width: min(430px, calc(100vw - 48px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  padding: 22px 20px 14px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #1f2839 0%, #141a26 100%);
+  border: 1px solid rgba(255,255,255,.10);
+  box-shadow: 0 34px 90px rgba(0,0,0,.72), 0 1px 0 rgba(255,255,255,.06) inset;
+  text-shadow: none;
+  animation: powerPop .2s cubic-bezier(.2,.9,.3,1.15);
 }
-.power-menu button:hover { background: var(--panel-2); }
-.power-menu button.danger { color: #ff8b98; }
-.power-menu button.danger:hover { background: rgba(255,91,110,.14); color: var(--danger); }
+@keyframes powerFade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes powerPop {
+  from { opacity: 0; transform: translateY(12px) scale(.96) }
+  to   { opacity: 1; transform: none }
+}
+
+.power-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 2px 6px 16px;
+}
+.power-title { font-size: 17px; font-weight: 700; letter-spacing: .6px; }
+.power-sub { font-size: 12px; color: var(--muted); }
+
+.power-list { display: flex; flex-direction: column; gap: 6px; }
+.power-menu button {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; text-align: left;
+  padding: 11px 14px; border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255,255,255,.035);
+  color: var(--text); cursor: pointer;
+  font-size: 13px; text-shadow: none;
+  transition: background .14s, border-color .14s, box-shadow .14s, transform .1s;
+}
+.power-menu button:hover {
+  background: rgba(255,255,255,.075);
+  border-color: rgba(255,255,255,.12);
+}
+.power-menu button:active { transform: scale(.992); }
+
+.power-ico {
+  flex: 0 0 auto; width: 36px; height: 36px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px;
+  background: rgba(79,157,255,.15);
+  color: #a7caff;
+}
+.power-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.power-meta b { font-size: 13.5px; font-weight: 600; }
+.power-meta i {
+  font-style: normal; font-size: 11.5px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.power-menu button.danger { color: #ffbcc4; }
+.power-menu button.danger .power-ico { background: rgba(255,91,110,.16); color: #ff8b98; }
+.power-menu button.danger:hover {
+  background: rgba(255,91,110,.12);
+  border-color: rgba(255,91,110,.38);
+}
+
+.power-foot {
+  display: flex; flex-wrap: wrap; gap: 14px;
+  margin-top: 16px; padding: 12px 6px 2px;
+  border-top: 1px solid rgba(255,255,255,.07);
+  font-size: 11.5px; color: var(--muted);
+}
+.power-foot kbd {
+  display: inline-block; min-width: 18px; margin-right: 3px;
+  padding: 1px 5px; border-radius: 5px;
+  background: rgba(255,255,255,.07);
+  border: 1px solid rgba(255,255,255,.12);
+  font-family: inherit; font-size: 11px; color: var(--text);
+  text-align: center;
+}
 
 /* 关机倒计时提示条 */
 .shutdown-bar {

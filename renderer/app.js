@@ -317,7 +317,7 @@ function updateActionbar() {
   actionbar.hidden = false;
   $('abName').textContent = g.name;
   $('abPlatform').textContent = (PLATFORM_LABEL[g.platform] || g.platform) + (g.trainer ? ' · 已绑定修改器' : '');
-  $('abHint').textContent = '↑↓←→ / 左摇杆 选择 · Enter/A 打开详情 · X 管理 · Y 设置 · H 隐藏 · LB·RB 换平台 · Menu 刷新 · 长按 View 打开电源菜单(可重启/关闭/关机) · F10 切模式 · F11 全屏';
+  $('abHint').textContent = '↑↓←→ / 左摇杆 选择 · Enter/A 打开详情 · X 管理 · Y 设置 · H 隐藏 · LB·RB 换平台 · Menu 刷新 · View 电源菜单(可重启/关闭/关机) · F10 切模式 · F11 全屏';
   $('removeBtn').hidden = g.platform !== 'manual';   // 手动游戏：彻底移除
   $('hideBtn').hidden = g.platform === 'manual';     // 平台扫描游戏：隐藏
 }
@@ -638,7 +638,7 @@ function openGameGuide(type) {
 
 /* ------------------------- 详情页操作按钮焦点（手柄 / 键盘共用） -------------------------
  * 详情页的「启动游戏 / 管理 / 存档 / 目录 / 隐藏」需要能被手柄选中：
- * 方向键或左摇杆左右在按钮间移动，A（或 Enter）触发当前高亮的那一个。
+ * 方向键左右在按钮间移动，A（或 Enter）触发当前高亮的那一个。
  * 默认停在第一个「启动游戏」，所以「A 直接启动」的老习惯仍然成立。
  */
 let detailFocus = 0;
@@ -1228,7 +1228,7 @@ function closePowerMenu() {
 
 /* ----------------------------- 电源菜单（popover）手柄焦点 -----------------------------
  * 三个选项（重启 / 关闭 / 关机）是 #powerMenu 里带 data-power 的按钮。
- * 手柄：方向键 / 左摇杆上下移动焦点，A 触发当前项（走 askPower 确认流程），B 关闭菜单。 */
+ * 手柄：方向键上下移动焦点，A 触发当前项（走 askPower 确认流程），B 关闭菜单。 */
 let powerFocus = -1;
 
 function powerMenuEls() {
@@ -1257,7 +1257,7 @@ function clearPowerFocus() {
 }
 
 /* ----------------------------- 弹窗操作按钮手柄焦点 -----------------------------
- * 用于「关机确认」等弹窗：手柄左右 / 左摇杆在「取消 / 确定」间移动，A 确认，B 取消。
+ * 用于「关机确认」等弹窗：手柄左右在「取消 / 确定」间移动，A 确认，B 取消。
  * 默认高亮 primary（确定）按钮，让 A 直接完成确认；B 永远取消，避免误关机无退路。 */
 let modalFocus = 0;
 
@@ -1290,6 +1290,67 @@ function firstCloseBtn() {
   const modal = [...document.querySelectorAll('.modal')].find(m => !m.hidden);
   if (!modal) return null;
   return modal.querySelector('.modal-foot [data-close], .modal-head [data-close], [data-close]');
+}
+
+/* ===================== 统一层级导航（手柄 A 进下一级 / B 返回上一级） =====================
+ * 界面按纵深分为 5 层，由深到浅：shutdown(关机倒计时) › power(电源菜单) › modal(任意弹窗) › detail(游戏详情) › grid(游戏网格)。
+ * 手柄只认三个动作：方向键/左摇杆 = 在当前层移动高亮；A = 进下一级；B = 返回上一级。
+ * 每个动作都分派到该层已有的焦点函数，不重写各层的业务逻辑（点击走原有 click()）。
+ */
+function activeLayer() {
+  if (!$('shutdownBar').hidden) return 'shutdown';
+  if (!$('powerMenu').hidden) return 'power';
+  if ([...document.querySelectorAll('.modal')].some(m => !m.hidden)) return 'modal';
+  if (!$('detail').hidden) return 'detail';
+  return 'grid';
+}
+
+/** 在当前层移动高亮：step<0 上/左，step>0 下/右；axis='x'|'y' 区分方向键的横纵 */
+function navigateFocus(step, axis) {
+  switch (activeLayer()) {
+    case 'power':
+      if (axis !== 'x') movePowerFocus(step);           // 电源菜单只上下
+      break;
+    case 'modal':
+      if (axis === 'x') moveModalAction(step);          // 左右：确定/取消
+      else switchTab(step);                             // 上下：切分页
+      if (!modalActionEls().some(b => b.classList.contains('focused'))) focusFirstModalAction();
+      break;
+    case 'detail':
+      moveDetailFocus(step);                            // 详情页：左右/上下都在操作按钮间走
+      break;
+    case 'grid':
+      if (axis === 'x') move(step, 0);
+      else move(0, step);
+      break;
+    // shutdown 层不接受导航
+  }
+}
+
+/** A 键：进入下一级 / 触发当前层高亮项 */
+function advanceLayer() {
+  switch (activeLayer()) {
+    case 'power':   activatePowerFocus(); break;                       // 电源菜单 → 确认弹窗
+    case 'modal':   activateModalAction(); break;                      // 弹窗 → 触发确定/取消
+    case 'detail':  activateDetailAction(); break;                     // 详情 → 启动/管理等（按钮自己决定是否再开一层）
+    case 'grid': { const g = filtered[selectedIndex]; if (g) openDetail(g); break; } // 网格 → 详情
+    // shutdown 层 A 无效
+  }
+}
+
+/** B 键：返回上一级 */
+function backLayer() {
+  switch (activeLayer()) {
+    case 'shutdown': cancelShutdown(); break;                          // 取消关机
+    case 'power':    closePowerMenu(); break;                          // 关电源菜单 → 回网格
+    case 'modal': {                                                    // 关最顶层弹窗 → 回到下面的层
+      const c = firstCloseBtn();
+      if (c) c.click(); else closeAllModals();
+      break;
+    }
+    case 'detail': closeDetail(); break;                               // 关详情 → 回网格
+    // grid 是根层，B 无动作
+  }
 }
 
 function askPower(action) {
@@ -1633,6 +1694,7 @@ function bindEvents() {
     showStatus(`已释放内存，当前占用 ${m.totalMB} MB`);
     refreshMemoryInfo();
   });
+  $('gamepadSelfTest').addEventListener('click', openGamepadCheck);
   // 重新抓取中文名：忽略「已确认」缓存与失败缓存，强制全部重来
   $('localizeBtn').addEventListener('click', async () => {
     const el = $('metaInfo');
@@ -1686,13 +1748,15 @@ function bindEvents() {
   // 电源菜单
   $('powerBtn').addEventListener('click', (e) => { e.stopPropagation(); togglePowerMenu(); });
   $('powerMenu').addEventListener('click', (e) => {
+    if (e.target === $('powerMenu')) { closePowerMenu(); return; }  // 点遮罩空白处关闭
     const b = e.target.closest('button[data-power]');
     if (!b) return;
     closePowerMenu();
     askPower(b.dataset.power);
   });
   document.addEventListener('click', (e) => {
-    if (!$('powerWrap').contains(e.target)) closePowerMenu();
+    // 电源菜单已移到屏幕居中（脱离 .power-wrap），点击卡片本身不关闭，点遮罩/别处才关
+    if (!e.target.closest('#powerMenu, #powerWrap')) closePowerMenu();
   });
   $('powerConfirm').addEventListener('click', runPowerAction);
   $('cancelShutdownBtn').addEventListener('click', cancelShutdown);
@@ -1863,10 +1927,69 @@ function onKey(e) {
   }
 }
 
-/** 手柄导航（标准布局，Xbox 风）：A 确认 / B 返回 / X 管理 / Y 设置 / LB·RB 切筛选 / Dpad·左摇杆 导航 / Menu 刷新 / View 长按打开电源菜单(短按切全屏) */
+/* ===================== 手柄自检 =====================
+ * 典型故障：手柄在系统层被转成了鼠标键盘（Steam 输入「桌面布局」/ DS4Windows / reWASD /
+ * JoyToKey / 手柄厂商的映射或鼠标模式）。此时 Chromium 的 Gamepad API 一个手柄都看不到，
+ * 界面既收不到方向键也收不到 A/B——用户看到的就是「推摇杆光标乱飞、A 变成鼠标左键」。
+ * 自检面板直接摊开 getGamepads() 的真实内容：列表为空 = 程序没收到手柄，问题在系统层，改代码无用。
+ */
+let gpTimer = null;
+
+function openGamepadCheck() {
+  showModal('gamepadModal');
+  renderGamepadCheck();
+  clearInterval(gpTimer);
+  gpTimer = setInterval(renderGamepadCheck, 150);      // 实时刷新按键灯，方便逐个按键验证
+}
+
+function renderGamepadCheck() {
+  if ($('gamepadModal').hidden) { clearInterval(gpTimer); gpTimer = null; return; }
+  const hint = $('gamepadHint');
+  const list = $('gamepadList');
+  const pads = Array.from(navigator.getGamepads ? navigator.getGamepads() : []).filter(Boolean);
+
+  if (!pads.length) {
+    hint.innerHTML = '<b style="color:var(--danger)">程序没有检测到任何手柄。</b>'
+      + '如果手柄已连上（灯亮、系统里能看到），说明输入在<b>系统层</b>被转成了鼠标键盘，'
+      + '程序收不到原生手柄事件——这正是「摇杆移动鼠标、A 变成鼠标左键」的原因。按顺序排查：<br>'
+      + '① 完全退出 Steam 后重开本程序（Steam 的「桌面布局」会全局接管手柄）；<br>'
+      + '② Steam → 设置 → 控制器 → 桌面布局 → 关闭该配置（从 Steam 启动的快捷方式还要单独「禁用 Steam 输入」）；<br>'
+      + '③ 关掉 DS4Windows / reWASD / JoyToKey / 手柄厂商工具里的映射或「鼠标模式」；<br>'
+      + '④ 重新插拔 USB 或断开重连蓝牙，再关掉本窗口重开自检。';
+    list.innerHTML = '';
+    return;
+  }
+
+  hint.innerHTML = `检测到 <b>${pads.length}</b> 个手柄。请依次按 ↑ ↓ ← → / A / B，下方对应按键会实时亮起；`
+    + '能亮说明程序已收到手柄，界面也应能用手柄操作。';
+  list.innerHTML = pads.map(p => {
+    const btns = Array.from(p.buttons).map((b, i) =>
+      `<span class="gp-btn${b.pressed ? ' on' : ''}">${i}</span>`).join('');
+    const axes = Array.from(p.axes).map(a => Number(a).toFixed(2)).join(' / ');
+    return `<div class="gp-item">
+      <div class="gp-name">#${p.index} ${escapeHtml(p.id || '未知手柄')}</div>
+      <div class="gp-meta">mapping: ${escapeHtml(p.mapping || '无')} · 按键 ${p.buttons.length} 个 · 轴 ${p.axes.length} 个</div>
+      <div class="gp-meta">轴值：${axes}</div>
+      <div class="gp-btns">${btns}</div>
+    </div>`;
+  }).join('');
+}
+
+/**
+ * 手柄导航（标准布局，Xbox 风）——统一层级模型：
+ *   方向键 / 左摇杆 = 在当前层移动高亮；A = 进入下一级；B = 返回上一级。
+ * 其他按键：X 管理 / Y 设置 / LB·RB 切平台 / Menu 刷新 / View 一键呼出电源菜单。
+ */
+const STICK_NAV_ENABLED = true;
 function initGamepad() {
   if (!('getGamepads' in navigator)) { showStatus('当前环境不支持手柄 API'); return; }
   const prev = {};
+  // 连接/断开时明确提示：与「手柄自检」配合，可区分「手柄没连」和「连了但程序收不到」
+  window.addEventListener('gamepadconnected', (e) => {
+    const id = (e.gamepad && e.gamepad.id) || '手柄';
+    showStatus('手柄已连接：' + String(id).slice(0, 48));
+  });
+  window.addEventListener('gamepaddisconnected', () => showStatus('手柄已断开'));
   setInterval(() => {
     const pads = navigator.getGamepads();
     for (const pad of pads) {
@@ -1877,103 +2000,60 @@ function initGamepad() {
       // 边沿触发：仅按下瞬间触发一次，避免长按连发
       const hit = (i) => { const n = isPressed(i); const o = prev[id]['b' + i]; prev[id]['b' + i] = n; return n && !o; };
 
-      const powerOpen = !$('powerMenu').hidden;
-      const detailOpen = !$('detail').hidden;
-      const modalOpen = !detailOpen
-        && [...document.querySelectorAll('.modal')].some(m => !m.hidden);
-      const shuttingDown = !$('shutdownBar').hidden;
+      const layer = activeLayer();
 
-      // ---- View(8)：长按打开/关闭电源菜单；短按切全屏（菜单已开时不响应，避免误触）----
-      if (!powerOpen) {
-        const vNow = isPressed(8);
-        const vPrev = prev[id].viewPrev || false;
-        if (vNow && !vPrev) { prev[id].viewDownAt = Date.now(); prev[id].viewLongFired = false; } // 按下边沿
-        if (!vNow && vPrev) {                                                                      // 松开边沿
-          if (!prev[id].viewLongFired && Date.now() - (prev[id].viewDownAt || 0) < 600) toggleFullscreen();
-          prev[id].viewDownAt = 0;
-        }
-        if (vNow && prev[id].viewDownAt && !prev[id].viewLongFired
-            && Date.now() - prev[id].viewDownAt >= 600) {
-          prev[id].viewLongFired = true;
-          togglePowerMenu(true);   // 长按 View = 一键打开电源菜单
-        }
-        prev[id].viewPrev = vNow;
-      }
-
-      const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0, dz = 0.6;
-      const sL = ax < -dz, sR = ax > dz, sU = ay < -dz, sD = ay > dz;
-
-      // ---- 电源菜单（popover）打开：方向键 / 左摇杆上下选，A 触发，B 关闭 ----
-      if (powerOpen) {
-        if (hit(12) || hit(14) || (sU && !prev[id]._pys)) movePowerFocus(-1);
-        if (hit(13) || hit(15) || (sD && !prev[id]._pys)) movePowerFocus(1);
-        if (hit(0)) activatePowerFocus();
-        if (hit(1)) closePowerMenu();
-        prev[id]._pys = sU || sD;
-        continue;   // 菜单打开时不再操作底层网格
-      }
-
-      // ---- 关机倒计时条：B / View 取消关机 ----
-      if (shuttingDown) {
-        if (hit(1) || hit(8)) cancelShutdown();
+      // ---- 手柄自检面板：A 只观察不触发（便于验证按键是否被程序收到），B 关闭 ----
+      if (layer === 'modal' && !$('gamepadModal').hidden) {
+        if (hit(1)) hideModal('gamepadModal');
         continue;
       }
 
-      // ---- 详情页：方向键 / 左摇杆在「启动 / 管理 / 存档 / 目录 / 隐藏」间选 ----
-      if (detailOpen) {
-        if (hit(14) || hit(12)) moveDetailFocus(-1);
-        if (hit(15) || hit(13)) moveDetailFocus(1);
-      } else if (modalOpen) {
-        // 上/下 + LB·RB 切分页（tabbed 弹窗；非 tabbed 如关机确认为 no-op）
-        if (hit(14) || hit(12) || hit(4)) switchTab(-1);
-        if (hit(15) || hit(13) || hit(5)) switchTab(1);
-        // 左/右 在「取消 / 确定」按钮间移动
-        if (hit(11)) moveModalAction(-1);
-        if (hit(10)) moveModalAction(1);
-        if (!modalActionEls().some(b => b.classList.contains('focused'))) focusFirstModalAction();
-      } else {
-        // 方向键
-        if (hit(12)) move(0, -1);
-        if (hit(13)) move(0, 1);
-        if (hit(14)) move(-1, 0);
-        if (hit(15)) move(1, 0);
+      // ---- View(8)：单击一键呼出 / 关闭电源菜单（任意层可用，打开时焦点落在第一项）----
+      // 关机倒计时层保留「取消关机」语义（B 由统一 backLayer 处理）
+      if (layer === 'shutdown') {
+        if (hit(8)) { cancelShutdown(); continue; }
+      } else if (hit(8)) {
+        togglePowerMenu($('powerMenu').hidden);
+        continue;   // 本帧不再处理其他按键，避免菜单刚弹出就误触底层
       }
 
-      // 左摇杆（带死区）：维护边沿状态并做对应导航
-      if (detailOpen) {
-        if ((sL || sU) && !prev[id]._sx) moveDetailFocus(-1);
-        if ((sR || sD) && !prev[id]._sx) moveDetailFocus(1);
-      } else if (modalOpen) {
-        if (sU && !prev[id]._my) switchTab(-1);
-        if (sD && !prev[id]._my) switchTab(1);
-        if (sL && !prev[id]._mx) moveModalAction(-1);
-        if (sR && !prev[id]._mx) moveModalAction(1);
-      } else {
-        if (sL && !prev[id]._sx) move(-1, 0);
-        if (sR && !prev[id]._sx) move(1, 0);
-        if (sU && !prev[id]._sy) move(0, -1);
-        if (sD && !prev[id]._sy) move(0, 1);
-      }
-      prev[id]._sx = sL || sR; prev[id]._sy = sU || sD;
-      prev[id]._mx = sL || sR; prev[id]._my = sU || sD;
+      // ---- 方向键：在当前层移动高亮（上=12 下=13 左=14 右=15）----
+      if (hit(12)) navigateFocus(-1, 'y');
+      if (hit(13)) navigateFocus(1, 'y');
+      if (hit(14)) navigateFocus(-1, 'x');
+      if (hit(15)) navigateFocus(1, 'x');
 
-      // ---- 动作键 ----
-      if (hit(0)) { // A
-        if (detailOpen) activateDetailAction();     // 触发当前高亮详情按钮（默认「启动游戏」）
-        else if (modalOpen) activateModalAction();  // 触发当前高亮弹窗按钮（默认「确定」）
-        else { const g = filtered[selectedIndex]; if (g) openDetail(g); }
+      // ---- 左摇杆（带死区）：与方向键等价，在当前层移动高亮；按住 420ms 后连发（130ms/格）----
+      const ax = STICK_NAV_ENABLED ? (pad.axes[0] || 0) : 0;
+      const ay = STICK_NAV_ENABLED ? (pad.axes[1] || 0) : 0;
+      const dz = 0.6;
+      let sx = ax < -dz ? -1 : ax > dz ? 1 : 0;
+      let sy = ay < -dz ? -1 : ay > dz ? 1 : 0;
+      if (sx && sy) { if (Math.abs(ax) >= Math.abs(ay)) sy = 0; else sx = 0; }  // 斜推只走主轴，避免斜着跳格
+      const stickKey = sx ? 'x' + sx : sy ? 'y' + sy : '';
+      if (stickKey !== prev[id].stickKey) {
+        prev[id].stickKey = stickKey;          // 方向变化：立即走一格
+        prev[id].stickAt = Date.now();
+        if (sx) navigateFocus(sx, 'x');
+        else if (sy) navigateFocus(sy, 'y');
+      } else if (stickKey) {                   // 保持同方向：稳定按住后才连发，防误触
+        if (Date.now() - prev[id].stickAt > 420 && Date.now() - (prev[id].stickLast || 0) >= 130) {
+          prev[id].stickLast = Date.now();
+          if (sx) navigateFocus(sx, 'x'); else navigateFocus(sy, 'y');
+        }
       }
-      if (hit(1)) { // B
-        if (detailOpen) closeDetail();
-        else if (modalOpen) { const c = firstCloseBtn(); if (c) c.click(); else closeAllModals(); }
-      }
-      if (hit(2)) { if (detailOpen) openManageFromDetail(); else if (!modalOpen) openManage(); } // X 管理
-      if (hit(3)) { if (detailOpen) { closeDetail(); openSettings(); } else if (!modalOpen) openSettings(); } // Y 设置
-      if (!detailOpen && !modalOpen) {
+
+      // ---- A 进下一级 / B 返回上一级 ----
+      if (hit(0)) advanceLayer();   // A
+      if (hit(1)) backLayer();      // B
+
+      // ---- 其他功能键：仅在网格 / 详情层生效，弹窗与电源菜单里屏蔽，避免误触 ----
+      if (layer === 'grid' || layer === 'detail') {
+        if (hit(2)) { if (layer === 'detail') openManageFromDetail(); else openManage(); }        // X 管理
+        if (hit(3)) { if (layer === 'detail') closeDetail(); openSettings(); }                    // Y 设置
         if (hit(4)) cycleFilter(-1);   // LB 上一平台
         if (hit(5)) cycleFilter(1);    // RB 下一平台
         if (hit(9)) refreshList();     // Menu/Start 刷新
-        // View(8) 全屏切换已上移至顶部「短按/长按」逻辑
       }
     }
   }, 60);
