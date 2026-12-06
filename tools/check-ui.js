@@ -561,6 +561,9 @@ const gpReqs = [
   ['自检为空时指出问题在系统层', js, /系统层/],
   ['自检面板打开时 A 不误触动作（只观察按键）', js, /gamepadModal'\)\.hidden\)\s*\{[\s\S]{0,120}continue;/],
   ['手柄连接/断开有提示', js, /addEventListener\('gamepadconnected'/],
+  ['自检面板含「摇杆变鼠标」的 Game Bar 关闭提示', html, /gp-tip[\s\S]{0,500}手柄光标/],
+  ['提示给出完整路径 Win+G → 设置 → 更多设置 → 输入', html, /Win<\/kbd>[\s\S]{0,220}更多设置[\s\S]{0,140}<b>输入<\/b>/],
+  ['提示要求同时关掉「记住我的选择」（否则会自动重开）', html, /记住我的选择/],
 ];
 let gpFail = 0;
 lines.push('');

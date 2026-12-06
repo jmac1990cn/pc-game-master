@@ -523,6 +523,19 @@
       </div>
       <div class="hint" id="gamepadHint">正在检测…</div>
       <div class="gp-list" id="gamepadList"></div>
+      <div class="gp-tip">
+        <div class="gp-tip-title">⚠️ 摇杆一动鼠标就飘、A 键变成鼠标左键？</div>
+        <div class="gp-tip-body">
+          这说明手柄输入在<b>系统层</b>就被转成了鼠标键盘，程序根本收不到手柄（所以上面的列表是空的）。
+          最常见的原因是 Windows Game Bar 的「手柄光标」功能，按下面步骤关掉即可：
+        </div>
+        <ol class="gp-tip-steps">
+          <li>按 <kbd>Win</kbd> + <kbd>G</kbd> 打开 Game Bar</li>
+          <li>点齿轮 <b>设置</b> → <b>更多设置</b> → <b>输入</b></li>
+          <li>关掉 <b>「手柄光标 / Gamepad cursor」</b></li>
+          <li>同时关掉 <b>「在支持的应用程序上自动开启并记住我的选择」</b>（不关这条，它会按应用自动重新打开，等于白关）</li>
+        </ol>
+      </div>
       <div class="modal-foot">
         <button data-close class="primary">关闭</button>
       </div>
