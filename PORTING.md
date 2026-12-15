@@ -315,3 +315,9 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
 
 - **亮背景可读性**：新增 `paint_galley_outlined` / `paint_text_outlined`（8 向深色描边 + 下方柔影），大屏详情的游戏名与游戏时间由纯白字改为「白字 + 深色描边」，不再依赖任何暗色遮罩；桌面嵌入式详情标题同样加了淡描边。修正了一个关键问题：`wrap_galley` 若以 `Color32::WHITE` 布局，后续 `Painter::galley` 传入其他颜色不会生效（顶点色已烘焙），标题改为 `Color32::PLACEHOLDER` 布局后再按颜色重着色。
 - **字体细化**：新增 `ChillRoundGothic-Light.subset.ttf`（wght 300，寒蝉圆黑体 Light，2.97MB），`theme::setup` 注册 `cjk_light` 并把原 `bold` family（标题 / 按钮 / 列表游戏名等全部 `bold_font()` 调用）映射到 Light，正文字体仍为 Regular（wght 400）；全界面仍无加粗。`gen_fonts.py` 同步支持生成 Regular + Light 两个子集。
+
+### v2.0.1：嵌入 Windows 程序图标与版本资源（2026-12-15 晚）
+
+- **问题**：GitHub Actions 构建出的 `pc-game-master.exe` 只有运行时窗口图标（`ViewportBuilder::with_icon` 加载 PNG），可执行文件本身没有图标资源，资源管理器 / 任务栏快捷方式显示为默认空白图标。
+- **修复**：新增 `native/build.rs`，通过 `embed-resource = "3.0"`（MSVC 下调用 `rc.exe`，GNU 下调用 `windres`）把 `native/assets/app.rc` 编译链接进 exe；`app.rc` 包含 `1 ICON "icon.ico"`（来自 `src-tauri/icons/icon.ico`）以及 `VERSIONINFO`（文件版本 / 产品版本 `2.0.1.0`、产品名 `PC Game Master`）。`Cargo.toml` 增加 `build = "build.rs"` 与 `[build-dependencies]`，版本号升至 `2.0.1`。
+- **验证**：`ExtractIconExW` 返回图标数 1，`VersionInfo` 读取 FileVersion/ProductVersion 均为 `2.0.1.0`，release 产物约 13.0MB 且行为不变。

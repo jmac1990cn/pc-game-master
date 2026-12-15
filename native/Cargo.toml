@@ -1,10 +1,11 @@
 [package]
 name = "pc-game-master-native"
-version = "2.0.0"
+version = "2.0.1"
 description = "PC Game Master —— 原生 Rust (egui) 界面版"
 authors = ["王总"]
 license = "MIT"
 edition = "2021"
+build = "build.rs"
 
 [[bin]]
 name = "pc-game-master"
@@ -21,6 +22,9 @@ regex = "1"
 rfd = "0.15"
 gilrs = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls", "gzip", "brotli", "deflate"] }
+
+[build-dependencies]
+embed-resource = "3.0"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
