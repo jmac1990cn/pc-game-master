@@ -5,42 +5,39 @@ on:
     tags:
       - 'v*'
 
-env:
-  ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
-  ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
-  CSC_IDENTITY_AUTO_DISCOVERY: false
+permissions:
+  contents: write
+  issues: write
 
 jobs:
-  build:
+  native:
     runs-on: windows-latest
-    permissions:
-      contents: write
-      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
         with:
-          node-version: 22
-          cache: 'npm'
+          workspaces: native -> target
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Build installer
+      - name: Build native (egui) exe
         shell: bash
-        run: npm run build 2>&1 | tee build-full.log
-        env:
-          DEBUG: electron-builder
+        working-directory: native
+        run: |
+          set -o pipefail
+          cargo build --release --locked 2>&1 | tee ../native-build.log
 
-      - name: Upload to GitHub Release
+      - name: Upload native exe to GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: dist/PC Game Master-*.exe
-          # tag 名含 pre/beta/alpha/rc 等预发布标识时标记为 Pre-release，正式版 tag 不受影响
+          name: ${{ github.ref_name }}
+          body_path: .github/RELEASE_NOTES_v2.0.0.md
+          files: native/target/release/pc-game-master.exe
           prerelease: ${{ contains(github.ref_name, '-pre') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-rc') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,9 +49,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          echo "===== BUILD LOG (last 120 lines) ====="
-          tail -n 120 build-full.log
-          BODY="$(tail -n 120 build-full.log)"
+          echo "===== NATIVE BUILD LOG (last 120 lines) ====="
+          if [ -f native-build.log ]; then tail -n 120 native-build.log; else echo "(no build log)"; fi
+          BODY="$(if [ -f native-build.log ]; then tail -n 120 native-build.log; else echo '(no build log)'; fi)"
           NUM=$(gh issue list --repo "$GH_REPO" --search "CI Build Failure Log in:title" --state open --json number --jq '.[0].number')
           if [ -n "$NUM" ] && [ "$NUM" != "null" ]; then
             gh issue edit "$NUM" --repo "$GH_REPO" --body "$BODY" || true

@@ -1,6 +1,9 @@
+/src-tauri/target/
+/src-tauri/gen/
+/native/target/
+/native/tools/*.ttf
 node_modules/
-dist/
 *.log
 .DS_Store
 Thumbs.db
-tools/preview/
+/release/
