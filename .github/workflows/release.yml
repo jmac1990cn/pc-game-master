@@ -36,7 +36,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           name: ${{ github.ref_name }}
-          body_path: .github/RELEASE_NOTES_v2.0.1.md
+          body_path: .github/RELEASE_NOTES_v2.0.2.md
           files: native/target/release/pc-game-master.exe
           prerelease: ${{ contains(github.ref_name, '-pre') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-rc') }}
         env:

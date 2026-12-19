@@ -1,6 +1,6 @@
 [package]
 name = "pc-game-master-native"
-version = "2.0.1"
+version = "2.0.2"
 description = "PC Game Master —— 原生 Rust (egui) 界面版"
 authors = ["王总"]
 license = "MIT"

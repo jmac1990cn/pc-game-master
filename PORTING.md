@@ -321,3 +321,15 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
 - **问题**：GitHub Actions 构建出的 `pc-game-master.exe` 只有运行时窗口图标（`ViewportBuilder::with_icon` 加载 PNG），可执行文件本身没有图标资源，资源管理器 / 任务栏快捷方式显示为默认空白图标。
 - **修复**：新增 `native/build.rs`，通过 `embed-resource = "3.0"`（MSVC 下调用 `rc.exe`，GNU 下调用 `windres`）把 `native/assets/app.rc` 编译链接进 exe；`app.rc` 包含 `1 ICON "icon.ico"`（来自 `src-tauri/icons/icon.ico`）以及 `VERSIONINFO`（文件版本 / 产品版本 `2.0.1.0`、产品名 `PC Game Master`）。`Cargo.toml` 增加 `build = "build.rs"` 与 `[build-dependencies]`，版本号升至 `2.0.1`。
 - **验证**：`ExtractIconExW` 返回图标数 1，`VersionInfo` 读取 FileVersion/ProductVersion 均为 `2.0.1.0`，release 产物约 13.0MB 且行为不变。
+
+### v2.0.2：游戏结束恢复窗口/全屏 + 修复串流时全屏闪烁（2026-12-19）
+
+- **问题 1：游戏结束后管家不能自动最大化 / 不全屏**。根因：启动游戏 1.5 秒后 `trim-minimize` 线程发 `Ev::Minimize` 把窗口最小化，窗口最小化后系统不再送重绘消息、egui `update()` 停跑，游戏结束时后端发来的 `Ev::ToBigScreen` 积压在通道里；且 winit 对已处于全屏状态的 `Fullscreen(true)` 直接忽略，不会顺手还原最小化窗口。
+  - `backend::on_session_end` 恢复大屏前新增 `restore_window()`：Win32 `FindWindowW("PC Game Master")` → `IsIconic` 时 `ShowWindow(SW_RESTORE)` → `SetForegroundWindow`，同步还原并置前，不依赖界面帧循环。
+  - `Ev::ToBigScreen` 处理改为 `Minimized(false)` + `Fullscreen(true)` + `Focus`，并记录 `restore_pending`，`App::tick()` 最多 2 秒重试（直到视口报告 `!minimized && fullscreen` 或超时），应对窗口管理器吞掉同一拍的全屏请求。
+  - `trim_memory` 的 1.5 秒延迟线程醒来先查 `playtime::get_active_session()`，若会话已结束（秒退 / 启动失败 / 被顶替）直接返回，不再最小化，避免把刚恢复的窗口重新收起。
+- **问题 2：其他设备串流本机屏幕时，本机管家全屏画面闪烁**。根因：2.0.0 为降低手柄延迟，只要有手柄就 `request_repaint_after(16ms)` 持续 60fps 重绘；Sunshine / Moonlight 等桌面串流会通过 ViGEm 虚拟出 Xbox 手柄，于是串流期间全屏窗口永远 60fps 提交帧，与桌面捕获（DXGI Desktop Duplication）抢帧导致闪烁。（排查中曾怀疑全屏窗口带 `WS_POPUP` 走独占全屏，已核对 winit 0.30.13 源码否定，相关 `winfix.rs` 已删除。）
+  - 新增 `native/src/padwake.rs`：后台极轻线程每 8ms 轮询 XInput 包序号（动态加载 `xinput1_4/1_3/9_1_0`，`Cargo.toml` 为 `windows-sys` 增加 `Win32_System_LibraryLoader` 特性，不改 `Cargo.lock` 依赖），仅状态变化时 `ctx.request_repaint()`，变化后维持 160ms 唤醒窗口确保 gilrs（WGI 后台线程）事件被界面取走。
+  - `App::update` 去掉「有手柄存在即 16ms 持续重绘」，统一保留 200ms 低频心跳（兜底发现新接入手柄 / 非 XInput 设备）；摇杆按住连发仍由 `tick_gamepad_stick` 以 16ms 刷新，输入延迟体验不变。
+- **版本**：`native/Cargo.toml`、`native/Cargo.lock`、`src-tauri` 三处版本号统一升至 `2.0.2`；`app.rc` 的 FILEVERSION/PRODUCTVERSION 与文件/产品版本为 `2.0.2.0`；新增 `.github/RELEASE_NOTES_v2.0.2.md` 并切换 `release.yml` 的 `body_path`。
+- **验证**：沙箱无 Rust/MSVC 工具链，改动未经本地编译，靠推送 tag 触发 GitHub Actions `release.yml`（`cargo build --release --locked`）构建验证。
