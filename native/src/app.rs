@@ -147,6 +147,8 @@ pub struct App {
     pub(crate) mode_desktop: bool,
     pub(crate) window_fullscreen: bool,
     pub(crate) first_frame: bool,
+    /// 游戏结束后「还原窗口 → 全屏 → 置前」的兜底截止时间（窗口管理器漏掉首拍命令时重试）
+    pub(crate) restore_pending: Option<Instant>,
 
     pub(crate) detail_id: Option<String>,
     pub(crate) detail_focus: usize,
@@ -218,6 +220,7 @@ impl App {
             mode_desktop: desktop,
             window_fullscreen: !desktop,
             first_frame: true,
+            restore_pending: None,
             detail_id: None,
             detail_focus: 0,
             dlc_scroll: 0.0,
@@ -264,6 +267,8 @@ impl App {
             pending_redraw: false,
         };
         app.apply_filter();
+        // 手柄状态变化唤醒线程：只在 XInput 状态变化时唤醒重绘，避免有手柄时持续 60fps 重绘
+        crate::padwake::spawn(app.ctx.clone());
         app
     }
 
@@ -770,7 +775,13 @@ impl App {
             Ev::ToBigScreen => {
                 self.mode_desktop = false;
                 self.window_fullscreen = true;
+                // 游戏启动时窗口被最小化过：最小化状态下只发 Fullscreen(true) 不会把窗口还原出来
+                // （winit 不会自动 unminimize），必须先 Minimized(false) 还原，再全屏，再置前。
+                self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+                // 兜底：窗口管理器还原是异步的，偶尔会吞掉同一拍的全屏请求 → tick 里最多重试 2 秒
+                self.restore_pending = Some(Instant::now());
                 self.apply_filter();
                 self.refresh_list();
             }
@@ -1688,6 +1699,20 @@ impl App {
     /* ----------------------------- 主循环 ----------------------------- */
 
     pub fn tick(&mut self, ctx: &Context) {
+        // 游戏结束恢复兜底：窗口还在最小化 / 还没真正全屏时补发命令（最多重试 2 秒）
+        if let Some(t) = self.restore_pending {
+            let (minimized, fullscreen) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.minimized.unwrap_or(false), v.fullscreen.unwrap_or(false))
+            });
+            if (!minimized && fullscreen) || t.elapsed() > Duration::from_millis(2000) {
+                self.restore_pending = None;
+            } else {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+        }
         // 状态提示过期
         if let Some((_, t)) = &self.status {
             if t.elapsed() > Duration::from_millis(2600) {
@@ -1857,11 +1882,11 @@ impl eframe::App for App {
         }
         if self.launching || self.ss_active {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if !self.gp_names.is_empty() || !self.gp_axes.is_empty() || !self.gp_buttons.is_empty() {
-            // 有手柄时保持 60fps 轻量轮询，按键/摇杆无需等待定时器，消除输入延迟
-            ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.gilrs.is_some() {
-            // 未连接手柄时低频唤醒，用于发现新接入的手柄
+            // 注意：不要在有手柄时持续 60fps 重绘。Sunshine/Moonlight 等桌面串流会虚拟出
+            // 一个 Xbox 手柄，若因此让全屏窗口一直提交帧，本机全屏画面会出现闪烁。
+            // 手柄状态变化由 pad-wake 后台线程即时唤醒重绘（见 padwake.rs），
+            // 这里只保留 200ms 低频心跳：兜底发现新接入手柄，以及唤醒窗口（WGI 独有设备）。
             ctx.request_repaint_after(Duration::from_millis(200));
         }
 

@@ -573,6 +573,11 @@ impl Backend {
             let me = self.clone();
             let _ = std::thread::Builder::new().name("trim-minimize".into()).spawn(move || {
                 std::thread::sleep(Duration::from_millis(1500));
+                // 1.5 秒内游戏已结束（秒退 / 启动失败 / 被顶替）：不要再最小化，
+                // 否则会把刚恢复出来的窗口重新收起，看起来就是「游戏结束后窗口不回来」
+                if playtime::get_active_session().is_none() {
+                    return;
+                }
                 me.emit_ev(Ev::Minimize);
             });
         }
@@ -1235,6 +1240,28 @@ impl Backend {
 
     /* ----------------------------- 游玩会话收尾 ----------------------------- */
 
+    /// 把主窗口从最小化还原并置前（Win32 直调，不依赖 egui 帧循环是否还在跑）。
+    /// 游戏启动后窗口会被最小化；结束后仅发 ViewportCommand 对最小化窗口不一定生效，
+    /// 所以这里先同步还原窗口，再让界面线程补 Fullscreen(true)。
+    fn restore_window(&self) {
+        #[cfg(windows)]
+        {
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+                };
+                let title: Vec<u16> = "PC Game Master\0".encode_utf16().collect();
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    if IsIconic(hwnd) != 0 {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+
     fn on_session_end(&self, game: &Value, rec: &playtime::SessionRecord) {
         if rec.counted {
             self.state.store.add_playtime(&vstr(game, "id"), rec.ms, rec.start_at);
@@ -1265,6 +1292,9 @@ impl Backend {
             .unwrap_or(true);
         if restore_big {
             self.state.store.set_settings(&json!({ "mode": "fullscreen" }));
+            // 先用 Win32 把最小化的窗口还原回来（不依赖界面帧是否在跑），
+            // 再发事件让 egui 侧补 Fullscreen(true) + 焦点（窗口可见后事件就能被处理）
+            self.restore_window();
             self.emit_ev(Ev::ToBigScreen);
         }
         if !trainer.is_empty() {

@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod images;
 mod modals;
+mod padwake;
 mod theme;
 mod views;
 
