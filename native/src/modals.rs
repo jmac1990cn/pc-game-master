@@ -20,6 +20,15 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(MUTED)).wrap());
 }
 
+fn ach_pos_label(pos: &str) -> &'static str {
+    match pos {
+        "bottom-center" => "底部居中",
+        "top-right" => "右上角",
+        "top-left" => "左上角",
+        _ => "右下角",
+    }
+}
+
 fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.separator();
@@ -605,7 +614,7 @@ impl App {
                 modal_card_frame().show(ui, |ui| {
                     ui.set_width(card_w);
                     title_row(ui, "设置", &mut close);
-                    tab_row(ui, &["常规", "平台与扫描", "音频", "资料", "已隐藏"], &mut st.tab);
+                    tab_row(ui, &["常规", "平台与扫描", "音频", "资料", "成就弹窗", "已隐藏"], &mut st.tab);
                     ScrollArea::vertical().max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
                         match st.tab {
                             0 => {
@@ -716,6 +725,47 @@ impl App {
                                 }
                                 hint(ui, "资料只影响显示（名称/封面/背景/徽标），不会改变游戏的启动方式。");
                             }
+                            4 => {
+                                ui.checkbox(
+                                    &mut st.ach_toast,
+                                    RichText::new("启动 Steam 游戏时显示魔兽风成就弹窗（只读 Steam 本地数据，不注入游戏）").size(13.0),
+                                );
+                                ui.add_space(4.0);
+                                hint(ui, "样式按《魔兽世界》正式服成就提示条 1:1 复刻：310×101 原版框体、74×74 图标框、金翼盾牌、发光与扫光；盾牌里的数字是该成就的全球解锁百分比，没有图标的成就显示金色奖章。");
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("弹窗位置").size(13.0));
+                                    egui::ComboBox::from_id_salt("ach_toast_pos")
+                                        .width(170.0)
+                                        .selected_text(RichText::new(ach_pos_label(&st.ach_position)).size(13.0))
+                                        .show_ui(ui, |ui| {
+                                            for (val, label) in [
+                                                ("bottom-right", "右下角"),
+                                                ("bottom-center", "底部居中"),
+                                                ("top-right", "右上角"),
+                                                ("top-left", "左上角"),
+                                            ] {
+                                                ui.selectable_value(&mut st.ach_position, val.to_string(), label);
+                                            }
+                                        });
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("弹窗缩放").size(13.0));
+                                    ui.add(egui::Slider::new(&mut st.ach_scale, 0.6..=2.0).fixed_decimals(1));
+                                    ui.label(RichText::new("（实际大小还会乘以系统 DPI 缩放）").size(12.0).color(MUTED));
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui.add(btn("预览弹窗")).clicked() {
+                                        act = Some("preview_ach");
+                                    }
+                                    hint(ui, "点一下立刻在桌面弹出一次示例（约 6 秒），无需启动游戏");
+                                });
+                                section_title(ui, "数据来源与注意事项");
+                                hint(ui, &st.ach_steam_text);
+                                hint(ui, "解锁检测读取 Steam 本地文件（UserGameStats / UserGameStatsSchema / achievementscache），首次进入游戏时把已解锁列表记为基线，之后只对新解锁弹窗；全球解锁百分比来自 Steam 公开接口并缓存在本机，断网时用旧缓存。");
+                                hint(ui, "为避免同时出现两个成就弹窗，请在 Steam 设置 → 通知 中关闭 Steam 原生成就通知。弹窗是独立置顶窗口，独占全屏（DX9/10/11）的游戏画面下不会显示，请把游戏设为无边框全屏或窗口化；Big Picture 大屏模式同样可以覆盖。");
+                            }
                             _ => {
                                 ui.label(RichText::new("已隐藏的游戏").font(bold_font(14.0)));
                                 ui.add_space(4.0);
@@ -780,6 +830,7 @@ impl App {
                     self.settings = None;
                     self.gamepad_modal = true;
                 }
+                "preview_ach" => self.preview_ach_toast(),
                 "pick_bnet" => {
                     if let Some(p) = pick_exe_file() {
                         if let Some(st) = &mut self.settings {

@@ -11,9 +11,12 @@ mod images;
 mod modals;
 mod padwake;
 mod theme;
+mod toast;
 mod views;
 
 // ---- 复用 Tauri 版后端纯 Rust 模块 ----
+#[path = "../../src-tauri/src/achievements.rs"]
+mod achievements;
 #[path = "../../src-tauri/src/audio.rs"]
 mod audio;
 #[path = "../../src-tauri/src/autostart.rs"]
@@ -91,6 +94,12 @@ fn acquire_single_instance() -> bool {
 }
 
 fn main() -> eframe::Result<()> {
+    // 开发 / 诊断：设置环境变量 PCM_TOAST_DEMO=1 时只弹一次成就弹窗演示后退出，不启动主界面
+    if std::env::var_os("PCM_TOAST_DEMO").is_some() {
+        toast::preview("bottom-center", 1.0);
+        std::thread::sleep(std::time::Duration::from_millis(6500));
+        return Ok(());
+    }
     #[cfg(windows)]
     if !acquire_single_instance() {
         return Ok(());

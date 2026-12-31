@@ -1,6 +1,7 @@
 //! 原生版的后端控制器：把原 Tauri `commands.rs` 的业务逻辑（无 Tauri 依赖部分）搬过来，
 //! 通过 mpsc 通道把异步结果/状态推给 egui 界面（替代原来的 app.emit）。
 
+use crate::achievements;
 use crate::audio;
 use crate::autostart;
 use crate::dlc;
@@ -17,6 +18,7 @@ use crate::scanner;
 use crate::state::AppState;
 use crate::steamlaunch;
 use crate::store::Store;
+use crate::toast;
 use crate::winfocus;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +47,7 @@ pub struct Backend {
     pub state: AppState,
     tx: mpsc::Sender<Ev>,
     ctx: Mutex<Option<egui::Context>>,
+    ach_watch: Mutex<Option<achievements::Watcher>>,
 }
 
 fn now_ms() -> i64 {
@@ -212,6 +215,7 @@ impl Backend {
             state,
             tx,
             ctx: Mutex::new(None),
+            ach_watch: Mutex::new(None),
         });
         (me, rx)
     }
@@ -225,6 +229,82 @@ impl Backend {
         if let Some(c) = self.ctx.lock().unwrap().as_ref() {
             c.request_repaint();
         }
+    }
+
+    /* ----------------------------- 成就弹窗（魔兽风） ----------------------------- */
+
+    fn achievement_cfg(&self) -> (bool, String, f32) {
+        let s = self.state.store.get_settings();
+        let enabled = s.get("achievementToast").and_then(|v| v.as_bool()).unwrap_or(true);
+        let pos = s
+            .get("achievementToastPosition")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or("bottom-right")
+            .to_string();
+        let scale = s
+            .get("achievementToastScale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0) as f32;
+        (enabled, pos, scale.clamp(0.5, 2.5))
+    }
+
+    /// 停止当前会话的成就监视线程（游戏退出 / 切换游戏时调用）
+    pub fn stop_achievement_watch(&self) {
+        if let Some(mut w) = self.ach_watch.lock().unwrap().take() {
+            w.stop();
+        }
+    }
+
+    /// 启动 Steam 游戏后开始监视成就解锁：基线为启动瞬间的已解锁列表，只对新解锁弹窗
+    fn start_achievement_watch(self: &Arc<Self>, game: &Value) {
+        self.stop_achievement_watch();
+        if vstr(game, "platform") != "steam" {
+            return;
+        }
+        let mut appid = vstr(game, "appid").to_string();
+        if appid.is_empty() {
+            if let Some(rest) = vstr(game, "id").strip_prefix("steam:") {
+                appid = rest.split(':').next().unwrap_or("").to_string();
+            }
+        }
+        if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let (enabled, position, scale) = self.achievement_cfg();
+        if !enabled {
+            log("ach", "成就弹窗已在设置中关闭");
+            return;
+        }
+        let cache_dir = self.state.store.user_data().join("achievement_cache");
+        let appid_log = appid.clone();
+        let position_show = position.clone();
+        let watcher = achievements::start(appid, cache_dir, move |ev| {
+            log(
+                "ach",
+                &format!(
+                    "弹出成就弹窗 名称={} 解锁率={:?}",
+                    ev.title, ev.percent
+                ),
+            );
+            toast::show(&ev.title, ev.percent, ev.icon, &position_show, scale);
+        });
+        *self.ach_watch.lock().unwrap() = Some(watcher);
+        log(
+            "ach",
+            &format!(
+                "已启动成就监视 appid={} 位置={} 缩放={:.2}",
+                appid_log, position, scale
+            ),
+        );
+    }
+
+    pub fn preview_achievement_toast(&self, position: &str, scale: f32) {
+        toast::preview(position, scale.clamp(0.5, 2.5));
+    }
+
+    pub fn achievement_steam_info(&self) -> Value {
+        achievements::steam_info()
     }
 
     /* ----------------------------- 游戏库 ----------------------------- */
@@ -276,6 +356,7 @@ impl Backend {
         let trainer_flag = if vstr(&game, "trainer").is_empty() { "无" } else { "有" };
 
         self.apply_game_audio(&game);
+        self.stop_achievement_watch();
 
         let me = self.clone();
         let platform_id = vstr(&game, "platform");
@@ -322,6 +403,7 @@ impl Backend {
             playtime::begin_session(&game_t, move |rec| {
                 me_end.on_session_end(&game_end, &rec);
             });
+            me.start_achievement_watch(&game_t);
 
             if focus_on_launch {
                 let f = winfocus::focus_game_window(&game_t);
@@ -1263,6 +1345,7 @@ impl Backend {
     }
 
     fn on_session_end(&self, game: &Value, rec: &playtime::SessionRecord) {
+        self.stop_achievement_watch();
         if rec.counted {
             self.state.store.add_playtime(&vstr(game, "id"), rec.ms, rec.start_at);
         }

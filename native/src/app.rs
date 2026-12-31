@@ -93,6 +93,10 @@ pub struct SettingsState {
     pub hidden: Vec<Value>,
     pub localize_result: String,
     pub localize_busy: bool,
+    pub ach_toast: bool,
+    pub ach_position: String,
+    pub ach_scale: f32,
+    pub ach_steam_text: String,
 }
 
 pub struct AddState {
@@ -651,6 +655,27 @@ impl App {
             backend::get_i64(&mem, "gpuMB")
         );
         let meta_text = self.meta_text_now();
+        let ach_info = self.backend.achievement_steam_info();
+        let ach_steam_text = if backend::get_bool(&ach_info, "found", false) {
+            let root = backend::get_str(&ach_info, "root");
+            let acct = backend::get_str(&ach_info, "account");
+            if acct.is_empty() {
+                format!("已检测到 Steam：{}", root)
+            } else {
+                format!("已检测到 Steam：{}（当前账号 {}）", root, acct)
+            }
+        } else {
+            "未检测到 Steam 安装目录：成就弹窗仅对 Steam 游戏生效".to_string()
+        };
+        let ach_position = {
+            let p = backend::get_str(&s, "achievementToastPosition");
+            if p.is_empty() { "bottom-right".to_string() } else { p.to_string() }
+        };
+        let ach_scale = s
+            .get("achievementToastScale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .clamp(0.5, 2.5) as f32;
         self.settings = Some(SettingsState {
             tab: 0,
             scan_steam: backend::get_bool(&s, "scanSteam", false),
@@ -677,6 +702,10 @@ impl App {
             hidden: self.backend.hidden_list(),
             localize_result: String::new(),
             localize_busy: false,
+            ach_toast: backend::get_bool(&s, "achievementToast", true),
+            ach_position,
+            ach_scale,
+            ach_steam_text,
         });
     }
 
@@ -724,10 +753,23 @@ impl App {
             "platformReadyWaitSec": st.platform_wait.trim().parse::<i64>().unwrap_or(15).clamp(5, 120),
             "defaultAudioDevice": st.default_audio_device,
             "switchAudioOnLaunch": st.switch_audio,
+            "achievementToast": st.ach_toast,
+            "achievementToastPosition": if st.ach_position.is_empty() { "bottom-right".to_string() } else { st.ach_position.clone() },
+            "achievementToastScale": ((st.ach_scale.clamp(0.5, 2.5) as f64) * 100.0).round() / 100.0,
         });
         self.backend.settings_set(&patch);
         self.refresh_list();
         self.status("设置已保存 · 扫描项改动重启后生效（或点右上角刷新）");
+    }
+
+    /// 设置页里点「预览弹窗」：按当前界面上的位置 / 缩放立即弹一条示例
+    pub fn preview_ach_toast(&mut self) {
+        let (pos, scale) = match &self.settings {
+            Some(st) => (st.ach_position.clone(), st.ach_scale),
+            None => ("bottom-right".to_string(), 1.0),
+        };
+        self.backend.preview_achievement_toast(&pos, scale);
+        self.status("已弹出成就弹窗预览（约 6 秒）");
     }
 
     pub fn open_add(&mut self) {

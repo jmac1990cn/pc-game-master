@@ -49,7 +49,10 @@ fn default_settings() -> Value {
         "switchAudioOnLaunch": true,
         "focusGameOnLaunch": true,
         "screensaverOnIdle": true,
-        "screensaverIdleMin": 3
+        "screensaverIdleMin": 3,
+        "achievementToast": true,
+        "achievementToastPosition": "bottom-right",
+        "achievementToastScale": 1.0
     })
 }
 
