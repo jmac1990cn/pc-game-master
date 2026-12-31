@@ -29,6 +29,17 @@ fn ach_pos_label(pos: &str) -> &'static str {
     }
 }
 
+fn ach_style_label(style: &str) -> &'static str {
+    match style {
+        "xbox" => "Xbox",
+        "playstation" => "PlayStation",
+        "steam" => "Steam",
+        "nintendo" => "Nintendo Switch",
+        "auto" => "自动（跟随平台）",
+        _ => "魔兽世界（默认）",
+    }
+}
+
 fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.separator();
@@ -728,10 +739,28 @@ impl App {
                             4 => {
                                 ui.checkbox(
                                     &mut st.ach_toast,
-                                    RichText::new("启动 Steam 游戏时显示魔兽风成就弹窗（只读 Steam 本地数据，不注入游戏）").size(13.0),
+                                    RichText::new("启动 Steam 游戏时显示成就弹窗（只读 Steam 本地数据，不注入游戏）").size(13.0),
                                 );
                                 ui.add_space(4.0);
-                                hint(ui, "样式按《魔兽世界》正式服成就提示条 1:1 复刻：310×101 原版框体、74×74 图标框、金翼盾牌、发光与扫光；盾牌里的数字是该成就的全球解锁百分比，没有图标的成就显示金色奖章。");
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("弹窗样式").size(13.0));
+                                    egui::ComboBox::from_id_salt("ach_toast_style")
+                                        .width(190.0)
+                                        .selected_text(RichText::new(ach_style_label(&st.ach_style)).size(13.0))
+                                        .show_ui(ui, |ui| {
+                                            for (val, label) in [
+                                                ("wow", "魔兽世界（默认）"),
+                                                ("xbox", "Xbox"),
+                                                ("playstation", "PlayStation"),
+                                                ("steam", "Steam"),
+                                                ("nintendo", "Nintendo Switch"),
+                                                ("auto", "自动（跟随平台）"),
+                                            ] {
+                                                ui.selectable_value(&mut st.ach_style, val.to_string(), label);
+                                            }
+                                        });
+                                });
+                                hint(ui, "魔兽世界样式 1:1 复刻正式服成就提示条（310×101 框体、图标框、金翼盾牌、发光与扫光）；Xbox / PlayStation / Steam / Nintendo 样式移植自 Achievement Customizer 的主题配色、圆角与入场动画（展开 / 下落 / 滑入 / 淡入）。");
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("弹窗位置").size(13.0));
@@ -755,12 +784,24 @@ impl App {
                                     ui.label(RichText::new("（实际大小还会乘以系统 DPI 缩放）").size(12.0).color(MUTED));
                                 });
                                 ui.add_space(4.0);
+                                ui.checkbox(
+                                    &mut st.ach_shot,
+                                    RichText::new("成就弹窗时自动截图（截取游戏画面并合成弹窗，按游戏分文件夹保存）").size(13.0),
+                                );
+                                hint(ui, &format!("截图保存到：{}", st.ach_shots_dir));
+                                ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     if ui.add(btn("预览弹窗")).clicked() {
                                         act = Some("preview_ach");
                                     }
-                                    hint(ui, "点一下立刻在桌面弹出一次示例（约 6 秒），无需启动游戏");
+                                    if ui.add(btn("打开截图文件夹")).clicked() {
+                                        act = Some("open_ach_shots");
+                                    }
                                 });
+                                hint(ui, "预览会在桌面弹出约 6 秒的示例弹窗，无需启动游戏；预览不会保存截图。");
+                                section_title(ui, "其他平台（Xbox / Epic / 育碧 / GOG / 战网 / EA 等）");
+                                hint(ui, &st.ach_bridge_text);
+                                hint(ui, "这些平台没有本地成就文件，无法像 Steam 一样直接读取；上面的本地接口会套用这里选择的样式、位置、缩放与自动截图设置，也可以在游戏详情页点「截图」打开对应游戏的截图文件夹。");
                                 section_title(ui, "数据来源与注意事项");
                                 hint(ui, &st.ach_steam_text);
                                 hint(ui, "解锁检测读取 Steam 本地文件（UserGameStats / UserGameStatsSchema / achievementscache），首次进入游戏时把已解锁列表记为基线，之后只对新解锁弹窗；全球解锁百分比来自 Steam 公开接口并缓存在本机，断网时用旧缓存。");
@@ -831,6 +872,7 @@ impl App {
                     self.gamepad_modal = true;
                 }
                 "preview_ach" => self.preview_ach_toast(),
+                "open_ach_shots" => self.open_ach_shots_dir(),
                 "pick_bnet" => {
                     if let Some(p) = pick_exe_file() {
                         if let Some(st) = &mut self.settings {

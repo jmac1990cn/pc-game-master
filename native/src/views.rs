@@ -1022,6 +1022,7 @@ impl App {
                 ("管理", BtnKind::Normal),
                 ("存档", BtnKind::Normal),
                 ("目录", BtnKind::Normal),
+                ("截图", BtnKind::Normal),
                 ("隐藏", BtnKind::Danger),
                 ("移除", BtnKind::Danger),
             ]
@@ -1031,6 +1032,7 @@ impl App {
                 ("管理", BtnKind::Normal),
                 ("存档", BtnKind::Normal),
                 ("目录", BtnKind::Normal),
+                ("截图", BtnKind::Normal),
                 ("隐藏", BtnKind::Danger),
             ]
         };

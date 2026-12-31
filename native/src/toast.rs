@@ -1,27 +1,94 @@
-//! 魔兽风格成就弹窗（Windows 原生实现）。
+//! 成就弹窗（Windows 原生实现）。
 //!
 //! - 渲染：纯软件光栅（自研合成器 + `fontdue` 字形光栅），不依赖 WebView2 / GPU 上下文；
 //! - 窗口：独立 Win32 分层窗口（`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
 //!   WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`），用 `UpdateLayeredWindow` 提交预乘 RGBA 位图。
 //!   它与主窗口最小化 / 内存回收完全无关，游戏运行时主窗口收起也照样弹；
-//! - 视觉：按《魔兽世界》正式服成就提示条 1:1 复刻（310×101 卡面 + 74×74 图标框 +
-//!   62×55 金翼盾牌 + 400×171 发光 + 67×85 扫光），盾牌数字 = 全球解锁百分比；
-//! - 时序：0.2s 淡入 → 4.05s 停留 → 1.5s 淡出；发光 0.76s（峰值 0.6）、扫光 0.85s 右移 240px。
+//! - 样式：
+//!   - `Wow`：《魔兽世界》正式服成就提示条 1:1 复刻（310×101 卡面 + 74×74 图标框 +
+//!     62×55 金翼盾牌 + 400×171 发光 + 67×85 扫光），盾牌数字 = 全球解锁百分比；
+//!   - `Xbox` / `PlayStation` / `Steam` / `Nintendo`：移植自 Decky 插件
+//!     Achievement Customizer 的对应主题（配色、圆角、图标形状/描边、入场动画：
+//!     Xbox 展开、PlayStation 下落、Steam 滑入、Nintendo 淡入）；
+//! - 时序：0.2s 淡入 → 4.05s 停留 → 1.5s 淡出；魔兽样式发光 0.76s（峰值 0.6）、
+//!   扫光 0.85s 右移 240px；
+//! - 自动截图：弹窗出现瞬间抓取所在显示器画面，在 t=0.55s 把当前弹窗画布叠加进截图并存为 PNG。
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
+
+/// 弹窗视觉样式
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// 魔兽世界（正式服 1:1 复刻）
+    Wow,
+    Xbox,
+    PlayStation,
+    Steam,
+    Nintendo,
+}
+
+impl Style {
+    /// 把设置项 / 接口字段解析为样式；未知值退回魔兽样式
+    pub fn parse(s: &str) -> Style {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "xbox" => Style::Xbox,
+            "playstation" | "ps" | "ps4" | "ps5" => Style::PlayStation,
+            "steam" => Style::Steam,
+            "nintendo" | "switch" | "ns" => Style::Nintendo,
+            _ => Style::Wow,
+        }
+    }
+
+    /// 解析设置项：`auto` 时按游戏平台自动选择
+    pub fn parse_setting(s: &str, platform: &str) -> Style {
+        if s.trim().eq_ignore_ascii_case("auto") {
+            return Style::for_platform(platform);
+        }
+        Style::parse(s)
+    }
+
+    /// 平台自动样式：Steam→Steam、Xbox→Xbox、PlayStation→PlayStation、
+    /// Nintendo/Switch→Nintendo；其余平台（Epic / 育碧 / 战网 / GOG / EA 等）用 Xbox 风格
+    /// （即 Achievement Customizer 的默认主题）
+    pub fn for_platform(platform: &str) -> Style {
+        match platform.trim().to_ascii_lowercase().as_str() {
+            "steam" => Style::Steam,
+            "playstation" | "ps" | "ps4" | "ps5" => Style::PlayStation,
+            "nintendo" | "switch" | "ns" => Style::Nintendo,
+            _ => Style::Xbox,
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Style::Wow => "wow",
+            Style::Xbox => "xbox",
+            Style::PlayStation => "playstation",
+            Style::Steam => "steam",
+            Style::Nintendo => "nintendo",
+        }
+    }
+}
 
 /// 一条待展示的成就弹窗
 #[derive(Debug, Clone)]
 pub struct ToastRequest {
     pub title: String,
-    pub percent: Option<f32>,
+    /// 成就描述（非魔兽样式显示；魔兽样式忽略）
+    pub desc: String,
     pub label: String,
+    pub percent: Option<f32>,
     pub icon: Option<Vec<u8>>,
     pub position: String,
     pub scale: f32,
+    pub style: Style,
+    /// 非空时：弹窗出现时自动截图并保存到该目录
+    pub shot_dir: Option<PathBuf>,
 }
+
 
 static TX: OnceLock<Sender<ToastRequest>> = OnceLock::new();
 
@@ -42,28 +109,29 @@ fn sender() -> &'static Sender<ToastRequest> {
     })
 }
 
-/// 弹出真实解锁的成就（label 为「获得成就」）
-pub fn show(title: &str, percent: Option<f32>, icon: Option<Vec<u8>>, position: &str, scale: f32) {
-    let _ = sender().send(ToastRequest {
-        title: title.to_string(),
-        percent,
-        label: "获得成就".to_string(),
-        icon,
-        position: position.to_string(),
-        scale,
-    });
+/// 弹出成就弹窗（入队，由弹窗线程依次展示）
+pub fn show(req: ToastRequest) {
+    let _ = sender().send(req);
 }
 
-/// 设置页「预览弹窗」：用内置示例图标与「声名远扬 / 10%」展示完整动画
-pub fn preview(position: &str, scale: f32) {
-    let _ = sender().send(ToastRequest {
+/// 设置页「预览弹窗」：用内置示例图标展示完整动画（默认「声名远扬 / 10%」）
+pub fn preview(position: &str, scale: f32, style: Style, shot_dir: Option<PathBuf>) {
+    show(ToastRequest {
         title: "声名远扬".to_string(),
-        percent: Some(10.0),
+        desc: "完成一次看似不可能的挑战".to_string(),
         label: "获得成就".to_string(),
+        percent: Some(10.0),
         icon: Some(include_bytes!("../assets/wow/sample-icon.png").to_vec()),
         position: position.to_string(),
         scale,
+        style,
+        shot_dir,
     });
+}
+
+/// 预热：提前启动弹窗线程并加载贴图 / 字体（在主程序启动时调用，避免首次成就弹窗等待资源加载）
+pub fn warm_up() {
+    let _ = sender();
 }
 
 /* ============================================================================
@@ -88,6 +156,15 @@ const SHINE_START: f32 = 0.20;
 const SHINE_DUR: f32 = 0.85;
 const SHINE_TRAVEL: f32 = 240.0;
 
+/// 自动截图时机：扫光进行中、发光仍明显、入场动画已经结束
+const CAPTURE_AT: f32 = 0.55;
+
+/// 其它平台风格（Xbox / PlayStation / Steam / Nintendo）的卡片布局（逻辑像素）
+const CARD2_X: f32 = 40.0;
+const CARD2_Y: f32 = 40.5;
+const CARD2_W: f32 = 320.0;
+const CARD2_H: f32 = 90.0;
+
 /// 预乘 RGBA 图像
 struct Img {
     w: usize,
@@ -109,6 +186,46 @@ impl Canvas {
             data: vec![0u8; w * h * 4],
         }
     }
+}
+
+/// 把预乘 RGBA 的弹窗画布叠加到不透明背景（RGBA8）上，用于成就截图合成
+fn composite_capture(
+    mut bg: Vec<u8>,
+    w: usize,
+    h: usize,
+    canvas: &Canvas,
+    ox: i32,
+    oy: i32,
+) -> Vec<u8> {
+    if bg.len() < w * h * 4 {
+        return bg;
+    }
+    for cy in 0..canvas.h {
+        let dy = oy + cy as i32;
+        if dy < 0 || dy >= h as i32 {
+            continue;
+        }
+        for cx in 0..canvas.w {
+            let dx = ox + cx as i32;
+            if dx < 0 || dx >= w as i32 {
+                continue;
+            }
+            let si = (cy * canvas.w + cx) * 4;
+            let a = canvas.data[si + 3] as f32 / 255.0;
+            if a <= 0.0 {
+                continue;
+            }
+            let di = ((dy as usize) * w + dx as usize) * 4;
+            let inv = 1.0 - a;
+            bg[di] = (canvas.data[si] as f32 + bg[di] as f32 * inv).clamp(0.0, 255.0) as u8;
+            bg[di + 1] =
+                (canvas.data[si + 1] as f32 + bg[di + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+            bg[di + 2] =
+                (canvas.data[si + 2] as f32 + bg[di + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+            bg[di + 3] = 255;
+        }
+    }
+    bg
 }
 
 fn decode_image(bytes: &[u8]) -> Option<Img> {
@@ -181,6 +298,37 @@ fn draw_img(
     alpha: f32,
     additive: bool,
 ) {
+    draw_img_inner(cv, img, dx, dy, dw, dh, alpha, additive, None);
+}
+
+/// 带圆角遮罩的图像绘制：mask = (x, y, w, h, radius)，遮罩外的像素丢弃
+#[allow(clippy::too_many_arguments)]
+fn draw_img_masked(
+    cv: &mut Canvas,
+    img: &Img,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    alpha: f32,
+    additive: bool,
+    mask: (f32, f32, f32, f32, f32),
+) {
+    draw_img_inner(cv, img, dx, dy, dw, dh, alpha, additive, Some(mask));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_img_inner(
+    cv: &mut Canvas,
+    img: &Img,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    alpha: f32,
+    additive: bool,
+    mask: Option<(f32, f32, f32, f32, f32)>,
+) {
     if dw <= 0.0 || dh <= 0.0 || alpha <= 0.0 || img.w == 0 || img.h == 0 {
         return;
     }
@@ -188,7 +336,8 @@ fn draw_img(
     let y0 = dy.floor().max(0.0) as i32;
     let x1 = (dx + dw).ceil().min(cv.w as f32) as i32;
     let y1 = (dy + dh).ceil().min(cv.h as f32) as i32;
-    let exact = (dw - img.w as f32).abs() < 0.001
+    let exact = mask.is_none()
+        && (dw - img.w as f32).abs() < 0.001
         && (dh - img.h as f32).abs() < 0.001
         && (dx - dx.round()).abs() < 0.001
         && (dy - dy.round()).abs() < 0.001;
@@ -196,6 +345,15 @@ fn draw_img(
     let oy = dy.round() as i32;
     for py in y0..y1 {
         for px in x0..x1 {
+            let mut m = 1.0f32;
+            if let Some((mx, my, mw, mh, mr)) = mask {
+                let sd = sd_round_rect(px as f32 + 0.5, py as f32 + 0.5, mx, my, mw, mh, mr);
+                m = (0.5 - sd).clamp(0.0, 1.0);
+                if m <= 0.0 {
+                    continue;
+                }
+            }
+            let a_eff = alpha * m;
             let di = ((py as usize) * cv.w + px as usize) * 4;
             if exact {
                 let ix = px - ox;
@@ -204,10 +362,10 @@ fn draw_img(
                     continue;
                 }
                 let si = ((iy as usize) * img.w + ix as usize) * 4;
-                let sr = img.data[si] as f32 * alpha;
-                let sg = img.data[si + 1] as f32 * alpha;
-                let sb = img.data[si + 2] as f32 * alpha;
-                let sa = img.data[si + 3] as f32 * alpha;
+                let sr = img.data[si] as f32 * a_eff;
+                let sg = img.data[si + 1] as f32 * a_eff;
+                let sb = img.data[si + 2] as f32 * a_eff;
+                let sa = img.data[si + 3] as f32 * a_eff;
                 if sa <= 0.0 && sr <= 0.0 && sg <= 0.0 && sb <= 0.0 {
                     continue;
                 }
@@ -221,10 +379,10 @@ fn draw_img(
                 let u = ((px as f32 + 0.5 - dx) / dw) * img.w as f32 - 0.5;
                 let v = ((py as f32 + 0.5 - dy) / dh) * img.h as f32 - 0.5;
                 let s = sample_bilinear(img, u, v);
-                let sr = s[0] * alpha;
-                let sg = s[1] * alpha;
-                let sb = s[2] * alpha;
-                let sa = s[3] * alpha;
+                let sr = s[0] * a_eff;
+                let sg = s[1] * a_eff;
+                let sb = s[2] * a_eff;
+                let sa = s[3] * a_eff;
                 if sa <= 0.0 && sr <= 0.0 && sg <= 0.0 && sb <= 0.0 {
                     continue;
                 }
@@ -547,6 +705,558 @@ fn wrap_title(face: &mut Face, text: &str, px: f32, max_w: f32, max_lines: usize
     out
 }
 
+/* ============================================================================
+ *  Xbox / PlayStation / Steam / Nintendo 风格（移植自 Achievement Customizer 主题）
+ * ========================================================================== */
+
+/// 圆角矩形有向距离场（像素中心坐标为 (px, py)；内部为负）
+#[inline]
+fn sd_round_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let qx = (px - cx).abs() - (w * 0.5 - r);
+    let qy = (py - cy).abs() - (h * 0.5 - r);
+    let ax = qx.max(0.0);
+    let ay = qy.max(0.0);
+    (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    (
+        a.0 as f32 + (b.0 as f32 - a.0 as f32) * t,
+        a.1 as f32 + (b.1 as f32 - a.1 as f32) * t,
+        a.2 as f32 + (b.2 as f32 - a.2 as f32) * t,
+    )
+}
+
+struct Theme {
+    primary: (u8, u8, u8),
+    secondary: (u8, u8, u8),
+    accent: (u8, u8, u8),
+    text: (u8, u8, u8),
+    desc: (u8, u8, u8),
+    radius: f32,
+    icon_radius: f32, // >= 999 表示圆形
+    icon_border: bool,
+    glow: bool,
+    shine: bool,
+    /// 纯色底（Steam 主题 bannerStyle=solid，不做渐变）
+    solid: bool,
+}
+
+fn theme_of(style: Style) -> Option<Theme> {
+    const CIRCLE: f32 = 999.0;
+    Some(match style {
+        Style::Wow => return None,
+        Style::Xbox => Theme {
+            primary: (16, 124, 16),
+            secondary: (14, 107, 14),
+            accent: (82, 176, 67),
+            text: (255, 255, 255),
+            desc: (160, 217, 160),
+            radius: 12.0,
+            icon_radius: CIRCLE,
+            icon_border: true,
+            glow: true,
+            shine: true,
+            solid: false,
+        },
+        Style::PlayStation => Theme {
+            primary: (0, 48, 135),
+            secondary: (0, 36, 107),
+            accent: (0, 112, 209),
+            text: (255, 255, 255),
+            desc: (135, 206, 235),
+            radius: 8.0,
+            icon_radius: CIRCLE,
+            icon_border: true,
+            glow: true,
+            shine: true,
+            solid: false,
+        },
+        Style::Steam => Theme {
+            primary: (27, 40, 56),
+            secondary: (14, 22, 32),
+            accent: (102, 192, 244),
+            text: (199, 213, 224),
+            desc: (143, 152, 160),
+            radius: 4.0,
+            icon_radius: 8.0,
+            icon_border: false,
+            glow: false,
+            shine: true,
+            solid: true,
+        },
+        Style::Nintendo => Theme {
+            primary: (230, 0, 18),
+            secondary: (194, 0, 16),
+            accent: (255, 77, 77),
+            text: (255, 255, 255),
+            desc: (255, 204, 204),
+            radius: 16.0,
+            icon_radius: CIRCLE,
+            icon_border: true,
+            glow: true,
+            shine: true,
+            solid: false,
+        },
+    })
+}
+
+/// 单行文字截断（超出时末尾加省略号）
+fn truncate_line(face: &mut Face, text: &str, px: f32, max_w: f32) -> String {
+    let text = text.trim();
+    if face.width(text, px) <= max_w {
+        return text.to_string();
+    }
+    let ell_w = face.width("…", px);
+    let mut out = String::new();
+    let mut w = 0.0f32;
+    for ch in text.chars() {
+        let cw = face.advance(ch, px);
+        if w + cw + ell_w > max_w {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+fn fill_round_rect(
+    cv: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    col: (u8, u8, u8),
+    alpha: f32,
+) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let x0 = (x - 1.5).floor().max(0.0) as i32;
+    let y0 = (y - 1.5).floor().max(0.0) as i32;
+    let x1 = (x + w + 1.5).ceil().min(cv.w as f32) as i32;
+    let y1 = (y + h + 1.5).ceil().min(cv.h as f32) as i32;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let sd = sd_round_rect(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, radius);
+            let a = (0.5 - sd).clamp(0.0, 1.0) * alpha;
+            if a <= 0.0 {
+                continue;
+            }
+            let di = ((py as usize) * cv.w + px as usize) * 4;
+            let dst = &mut cv.data[di..di + 4];
+            blend_over_px(dst, col.0 as f32 * a, col.1 as f32 * a, col.2 as f32 * a, a);
+        }
+    }
+}
+
+/// 通用五角星（用作小徽记 / 兜底图标）
+fn draw_star(cv: &mut Canvas, cx: f32, cy: f32, outer: f32, inner: f32, col: (u8, u8, u8), alpha: f32) {
+    let mut pts = [(0.0f32, 0.0f32); 10];
+    for (i, p) in pts.iter_mut().enumerate() {
+        let r = if i % 2 == 0 { outer } else { inner };
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        *p = (cx + a.cos() * r, cy + a.sin() * r);
+    }
+    for i in 0..10 {
+        fill_triangle(cv, (cx, cy), pts[i], pts[(i + 1) % 10], col, alpha);
+    }
+}
+
+/// 卡片本体：发光 + 渐变底 + 2px 主题色描边 + 顶部高光
+fn draw_theme_card(cv: &mut Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
+    // 1) 外发光（加色）
+    if th.glow {
+        let spread = 24.0 * s;
+        let x0 = (x - spread).floor().max(0.0) as i32;
+        let y0 = (y - spread - 4.0 * s).floor().max(0.0) as i32;
+        let x1 = (x + w + spread).ceil().min(cv.w as f32) as i32;
+        let y1 = (y + h + spread).ceil().min(cv.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let sd = sd_round_rect(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, r);
+                let mut g = 0.0f32;
+                if sd > 0.0 && sd < spread {
+                    let t = 1.0 - sd / spread;
+                    g = t * t * 0.50;
+                } else if sd <= 0.0 {
+                    // 卡片下方（被卡片覆盖）不需要发光；颜色稍后会被卡片不透明遮住
+                    g = 0.0;
+                }
+                if g <= 0.002 {
+                    continue;
+                }
+                let di = ((py as usize) * cv.w + px as usize) * 4;
+                let dst = &mut cv.data[di..di + 4];
+                blend_add_px(
+                    dst,
+                    th.accent.0 as f32 * g,
+                    th.accent.1 as f32 * g,
+                    th.accent.2 as f32 * g,
+                    g * 60.0,
+                );
+            }
+        }
+    }
+    // 2) 卡片：垂直渐变 + 顶部高光 + 描边
+    let x0 = (x - 1.0).floor().max(0.0) as i32;
+    let y0 = (y - 1.0).floor().max(0.0) as i32;
+    let x1 = (x + w + 1.0).ceil().min(cv.w as f32) as i32;
+    let y1 = (y + h + 1.0).ceil().min(cv.h as f32) as i32;
+    let border_w = 2.0 * s;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let pxf = px as f32 + 0.5;
+            let pyf = py as f32 + 0.5;
+            let sd = sd_round_rect(pxf, pyf, x, y, w, h, r);
+            let a = (0.5 - sd).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let gy = if th.solid { 0.0 } else { ((pyf - y) / h).clamp(0.0, 1.0) };
+            let (mut cr, mut cg, mut cb) = lerp_rgb(th.primary, th.secondary, gy);
+            // 顶部高光
+            let gloss = ((0.42 - gy) / 0.42).clamp(0.0, 1.0);
+            cr += 255.0 * 0.07 * gloss;
+            cg += 255.0 * 0.07 * gloss;
+            cb += 255.0 * 0.07 * gloss;
+            // 描边：卡内距边缘 border_w 的环带
+            let bd = (sd + border_w * 0.5).abs();
+            let bcov = ((border_w * 0.5 + 0.5) - bd).clamp(0.0, 1.0);
+            if bcov > 0.0 {
+                cr = cr + (th.accent.0 as f32 - cr) * bcov;
+                cg = cg + (th.accent.1 as f32 - cg) * bcov;
+                cb = cb + (th.accent.2 as f32 - cb) * bcov;
+            }
+            let di = ((py as usize) * cv.w + px as usize) * 4;
+            let dst = &mut cv.data[di..di + 4];
+            blend_over_px(dst, cr * a, cg * a, cb * a, a);
+        }
+    }
+}
+
+/// 圆形 / 圆角图标 + 主题描边；无图时画主题色五角星
+fn draw_theme_icon(
+    cv: &mut Canvas,
+    img: Option<&Img>,
+    th: &Theme,
+    ix: f32,
+    iy: f32,
+    side: f32,
+    s: f32,
+) {
+    let r = if th.icon_radius >= 900.0 {
+        side * 0.5
+    } else {
+        th.icon_radius * s
+    };
+    // 描边外发光
+    if th.icon_border {
+        let spread = 9.0 * s;
+        let x0 = (ix - spread).floor().max(0.0) as i32;
+        let y0 = (iy - spread).floor().max(0.0) as i32;
+        let x1 = (ix + side + spread).ceil().min(cv.w as f32) as i32;
+        let y1 = (iy + side + spread).ceil().min(cv.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let sd = sd_round_rect(px as f32 + 0.5, py as f32 + 0.5, ix, iy, side, side, r);
+                if sd <= 0.0 || sd >= spread {
+                    continue;
+                }
+                let t = 1.0 - sd / spread;
+                let g = t * t * 0.22;
+                let di = ((py as usize) * cv.w + px as usize) * 4;
+                let dst = &mut cv.data[di..di + 4];
+                blend_add_px(
+                    dst,
+                    th.accent.0 as f32 * g,
+                    th.accent.1 as f32 * g,
+                    th.accent.2 as f32 * g,
+                    g * 40.0,
+                );
+            }
+        }
+    }
+    // 深色底
+    fill_round_rect(cv, ix, iy, side, side, r, (0, 0, 0), 0.30);
+    match img {
+        Some(img) => {
+            draw_img_masked(cv, img, ix, iy, side, side, 1.0, false, (ix, iy, side, side, r));
+        }
+        None => {
+            let cx = ix + side * 0.5;
+            let cy = iy + side * 0.5;
+            draw_star(cv, cx + 0.6 * s, cy + 1.0 * s, 15.0 * s, 6.4 * s, (0, 0, 0), 0.45);
+            draw_star(cv, cx, cy, 15.0 * s, 6.4 * s, th.accent, 1.0);
+        }
+    }
+    // 主题色描边环
+    if th.icon_border {
+        let bw = 2.0 * s;
+        let x0 = (ix - 1.0).floor().max(0.0) as i32;
+        let y0 = (iy - 1.0).floor().max(0.0) as i32;
+        let x1 = (ix + side + 1.0).ceil().min(cv.w as f32) as i32;
+        let y1 = (iy + side + 1.0).ceil().min(cv.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let sd = sd_round_rect(px as f32 + 0.5, py as f32 + 0.5, ix, iy, side, side, r);
+                let bd = (sd + bw * 0.5).abs();
+                let a = ((bw * 0.5 + 0.5) - bd).clamp(0.0, 1.0);
+                if a <= 0.0 {
+                    continue;
+                }
+                let di = ((py as usize) * cv.w + px as usize) * 4;
+                let dst = &mut cv.data[di..di + 4];
+                blend_over_px(
+                    dst,
+                    th.accent.0 as f32 * a,
+                    th.accent.1 as f32 * a,
+                    th.accent.2 as f32 * a,
+                    a,
+                );
+            }
+        }
+    }
+}
+
+fn ease_out_cubic(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x)
+}
+
+fn ease_out_bounce(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    const N1: f32 = 7.5625;
+    const D1: f32 = 2.75;
+    if x < 1.0 / D1 {
+        N1 * x * x
+    } else if x < 2.0 / D1 {
+        let x = x - 1.5 / D1;
+        N1 * x * x + 0.75
+    } else if x < 2.5 / D1 {
+        let x = x - 2.25 / D1;
+        N1 * x * x + 0.9375
+    } else {
+        let x = x - 2.625 / D1;
+        N1 * x * x + 0.984375
+    }
+}
+
+/// 入场动画参数：(dx, dy, alpha, 可见行范围 [y0, y1])；y0/y1 为画布像素坐标
+fn motion_state(style: Style, t: f32, s: f32) -> (f32, f32, f32, Option<(f32, f32)>) {
+    match style {
+        Style::Wow => (0.0, 0.0, 1.0, None),
+        Style::Xbox => {
+            let u = (t / 0.36).clamp(0.0, 1.0);
+            let e = ease_out_cubic(u);
+            let a = (t / 0.10).clamp(0.0, 1.0);
+            let cy = (CARD2_Y + CARD2_H * 0.5) * s;
+            let half = (CARD2_H * 0.5 * s) * e + 1.5;
+            (0.0, 0.0, a, Some((cy - half, cy + half)))
+        }
+        Style::PlayStation => {
+            let u = ((t - 0.02) / 0.46).clamp(0.0, 1.0);
+            let e = ease_out_bounce(u);
+            let a = (t / 0.09).clamp(0.0, 1.0);
+            (0.0, -(1.0 - e) * 86.0 * s, a, None)
+        }
+        Style::Steam => {
+            let u = ((t - 0.02) / 0.32).clamp(0.0, 1.0);
+            let e = ease_out_cubic(u);
+            let a = (t / 0.10).clamp(0.0, 1.0);
+            ((1.0 - e) * 96.0 * s, 0.0, a, None)
+        }
+        Style::Nintendo => {
+            let u = ((t - 0.02) / 0.34).clamp(0.0, 1.0);
+            let e = ease_out_cubic(u);
+            (0.0, (1.0 - e) * 12.0 * s, e, None)
+        }
+    }
+}
+
+/// 把入场动画（位移 / 透明度 / 展开裁剪）作用到整帧画布
+fn apply_motion(src: Canvas, style: Style, t: f32, s: f32) -> Canvas {
+    let (dx, dy, alpha, clip) = motion_state(style, t, s);
+    let dxi = dx.round() as i32;
+    let dyi = dy.round() as i32;
+    let mut dst = Canvas::new(src.w, src.h);
+    if alpha <= 0.0 {
+        return dst;
+    }
+    for py in 0..src.h {
+        let row_mul = match clip {
+            Some((y0, y1)) => {
+                let y = py as f32 + 0.5;
+                ((y - y0).min(y1 - y)).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        };
+        let m = row_mul * alpha;
+        if m <= 0.0 {
+            continue;
+        }
+        let sy = py as i32 - dyi;
+        if sy < 0 || sy >= src.h as i32 {
+            continue;
+        }
+        for px in 0..src.w {
+            let sx = px as i32 - dxi;
+            if sx < 0 || sx >= src.w as i32 {
+                continue;
+            }
+            let si = ((sy as usize) * src.w + sx as usize) * 4;
+            let a = src.data[si + 3] as f32 * m;
+            if a <= 0.0 {
+                continue;
+            }
+            let di = ((py * src.w + px) * 4) as usize;
+            dst.data[di] = (src.data[si] as f32 * m).clamp(0.0, 255.0) as u8;
+            dst.data[di + 1] = (src.data[si + 1] as f32 * m).clamp(0.0, 255.0) as u8;
+            dst.data[di + 2] = (src.data[si + 2] as f32 * m).clamp(0.0, 255.0) as u8;
+            dst.data[di + 3] = a.clamp(0.0, 255.0) as u8;
+        }
+    }
+    dst
+}
+
+/// 渲染一帧非魔兽风格画面（入口动画由 apply_motion 统一处理）
+fn render_styled_frame(
+    scene: &mut Scene,
+    style: Style,
+    content: &ToastContent,
+    icon: Option<&Img>,
+    t: f32,
+    s: f32,
+) -> Canvas {
+    let cw = (WIN_W * s).ceil() as usize;
+    let ch = (WIN_H * s).ceil() as usize;
+    let mut cv = Canvas::new(cw, ch);
+    let Some(th) = theme_of(style) else {
+        return cv;
+    };
+    let card_x = CARD2_X * s;
+    let card_y = CARD2_Y * s;
+    let card_w = CARD2_W * s;
+    let card_h = CARD2_H * s;
+    let radius = th.radius * s;
+
+    // 1) 卡片
+    draw_theme_card(&mut cv, &th, card_x, card_y, card_w, card_h, radius, s);
+
+    // 2) 成就图标
+    let icon_side = 48.0 * s;
+    let icon_x = card_x + 14.0 * s;
+    let icon_y = card_y + (CARD2_H - 48.0) * 0.5 * s;
+    draw_theme_icon(&mut cv, icon, &th, icon_x, icon_y, icon_side, s);
+
+    // 3) 扫光（裁在卡片圆角内）
+    if th.shine {
+        let u = (t - SHINE_START) / SHINE_DUR;
+        if (0.0..=1.0001).contains(&u) {
+            let u = u.clamp(0.0, 1.0);
+            let a = if u < 0.15 {
+                u / 0.15
+            } else if u < 0.80 {
+                1.0
+            } else {
+                (1.0 - u) / 0.20
+            };
+            if a > 0.0 {
+                let dx = (CARD2_W - 82.0) * u * s;
+                draw_img_masked(
+                    &mut cv,
+                    &scene.assets.shine,
+                    card_x + 6.0 * s + dx,
+                    card_y + (CARD2_H - 85.0) * 0.5 * s,
+                    67.0 * s,
+                    85.0 * s,
+                    a * 0.9,
+                    true,
+                    (card_x, card_y, card_w, card_h, radius),
+                );
+            }
+        }
+    }
+
+    // 4) 文字
+    let tx = card_x + 74.0 * s;
+    let max_w = (CARD2_W - 74.0 - 12.0) * s;
+    let has_desc = !content.desc.trim().is_empty();
+    let top = if has_desc {
+        card_y + 20.5 * s
+    } else {
+        card_y + 29.0 * s
+    };
+    let eyebrow_cy = top + 6.0 * s;
+    let title_cy = top + 23.0 * s;
+    let desc_cy = top + 42.0 * s;
+
+    // 4.1 小标题 + 星形徽记
+    if let Some(face) = scene.fonts.ui_bold.as_mut() {
+        let star_r = 4.2 * s;
+        draw_star(&mut cv, tx + star_r, eyebrow_cy, star_r, star_r * 0.44, th.accent, 1.0);
+        let px = 10.2 * s;
+        let label = truncate_line(face, &content.label, px, max_w - 14.0 * s);
+        let (asc, desc) = face.ascent_descent(px);
+        let baseline = eyebrow_cy + (asc + desc) * 0.5;
+        let _ = draw_text(&mut cv, face, &label, px, tx + 13.0 * s, baseline, th.accent, 1.0);
+
+        // 4.2 百分比胶囊（右上角，仅在有数据时显示）
+        if content.percent.is_some() {
+            let ptext = content.percent_text();
+            let ppx = 10.0 * s;
+            let (pasc, pdesc) = face.ascent_descent(ppx);
+            let pw = face.width(&ptext, ppx) + 12.0 * s;
+            let ph = 15.0 * s;
+            let pill_x = card_x + card_w - 12.0 * s - pw;
+            let pill_y = eyebrow_cy - ph * 0.5;
+            fill_round_rect(&mut cv, pill_x, pill_y, pw, ph, ph * 0.5, th.accent, 0.22);
+            let pbase = eyebrow_cy + (pasc + pdesc) * 0.5;
+            let _ = draw_text(
+                &mut cv,
+                face,
+                &ptext,
+                ppx,
+                pill_x + 6.0 * s,
+                pbase,
+                th.desc,
+                0.95,
+            );
+        }
+
+        // 4.3 成就名称（单行，超长省略）
+        let tpx = 14.5 * s;
+        let title = truncate_line(face, &content.title, tpx, max_w);
+        let (tasc, tdesc) = face.ascent_descent(tpx);
+        let tbase = title_cy + (tasc + tdesc) * 0.5;
+        let _ = draw_text(&mut cv, face, &title, tpx, tx, tbase, th.text, 1.0);
+    }
+
+    // 4.4 描述（单行，超长省略）
+    if has_desc {
+        if let Some(face) = scene.fonts.ui.as_mut() {
+            let dpx = 11.2 * s;
+            let desc = truncate_line(face, &content.desc, dpx, max_w);
+            let (dasc, ddesc) = face.ascent_descent(dpx);
+            let dbase = desc_cy + (dasc + ddesc) * 0.5;
+            let _ = draw_text(&mut cv, face, &desc, dpx, tx, dbase, th.desc, 1.0);
+        }
+    }
+
+    cv
+}
+
+/* ============================================================================
+ *  场景与资源
+ * ========================================================================== */
+
 struct Assets {
     frame: Img,
     iconframe: Img,
@@ -558,6 +1268,9 @@ struct Assets {
 struct Fonts {
     title: Option<Face>,
     number: Option<Face>,
+    /// 非魔兽风格的界面字体（微软雅黑，覆盖中英文）
+    ui: Option<Face>,
+    ui_bold: Option<Face>,
 }
 
 struct Scene {
@@ -581,6 +1294,8 @@ impl Scene {
                 &["palab.ttf", "pala.ttf", "georgia.ttf", "simkai.ttf", "msyh.ttc"],
                 0,
             ),
+            ui: load_system_font(&["msyh.ttc", "segoeui.ttf", "simsun.ttc"], 0),
+            ui_bold: load_system_font(&["msyhbd.ttc", "seguisb.ttf", "segoeuib.ttf", "msyh.ttc"], 0),
         };
         Scene { assets, fonts }
     }
@@ -590,6 +1305,7 @@ impl Scene {
 pub struct ToastContent {
     pub label: String,
     pub title: String,
+    pub desc: String,
     pub percent: Option<f32>,
 }
 
@@ -652,8 +1368,23 @@ fn render_scene(
     icon: Option<&Img>,
     t: f32,
     scale: f32,
+    style: Style,
 ) -> Canvas {
     let s = scale.clamp(0.5, 3.0);
+    if style != Style::Wow {
+        let life = lifecycle_alpha(t);
+        if life <= 0.0 {
+            return Canvas::new((WIN_W * s).ceil() as usize, (WIN_H * s).ceil() as usize);
+        }
+        let base = render_styled_frame(scene, style, content, icon, t, s);
+        let mut out = apply_motion(base, style, t, s);
+        if life < 0.999 {
+            for v in out.data.iter_mut() {
+                *v = (*v as f32 * life).clamp(0.0, 255.0) as u8;
+            }
+        }
+        return out;
+    }
     let cw = (WIN_W * s).ceil() as usize;
     let ch = (WIN_H * s).ceil() as usize;
     let mut cv = Canvas::new(cw, ch);
@@ -889,8 +1620,8 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// 当前前台窗口所在显示器的工作区（任务栏之外）；没有前台窗口时退回主显示器
-    fn work_area() -> RECT {
+    /// 前台窗口所在显示器的 (整屏 rcMonitor, 工作区 rcWork)；没有前台窗口时退回主显示器
+    fn monitor_rects() -> (RECT, RECT) {
         unsafe {
             let fg = GetForegroundWindow();
             let mon = if fg.is_null() {
@@ -902,15 +1633,16 @@ mod imp {
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                 if GetMonitorInfoW(mon, &mut mi) != 0 {
-                    return mi.rcWork;
+                    return (mi.rcMonitor, mi.rcWork);
                 }
             }
-            RECT {
+            let fb = RECT {
                 left: 0,
                 top: 0,
                 right: 1920,
                 bottom: 1080,
-            }
+            };
+            (fb, fb)
         }
     }
 
@@ -1063,14 +1795,25 @@ mod imp {
         }
     }
 
+    /// 一条正在展示的成就的截图任务：弹窗出现瞬间抓好桌面，等动画到最佳帧再合成保存
+    struct ShotJob {
+        dir: PathBuf,
+        title: String,
+        mon: RECT,
+        cap: Option<(i32, i32, Vec<u8>)>,
+        saved: bool,
+    }
+
     struct Active {
         content: ToastContent,
         icon: Option<Img>,
+        style: Style,
         scale: f32,
         start: Instant,
         x: i32,
         y: i32,
         shown: bool,
+        shot: Option<ShotJob>,
     }
 
     pub fn run(rx: Receiver<ToastRequest>) {
@@ -1137,20 +1880,39 @@ mod imp {
                         };
                         let s = (req.scale.clamp(0.5, 2.5) * dpi as f32 / 96.0).clamp(0.5, 3.0);
                         let icon = req.icon.as_ref().and_then(|b| decode_image(b));
-                        let work = work_area();
+                        let (mon, work) = monitor_rects();
                         let (x, y) = compute_pos(work, s, &req.position);
+                        // 自动截图：此刻弹窗窗口尚未显示（或已隐藏），抓到的就是纯游戏画面
+                        let shot = req.shot_dir.map(|dir| {
+                            let w = mon.right - mon.left;
+                            let h = mon.bottom - mon.top;
+                            let cap = crate::shots::capture_rect(mon.left, mon.top, w, h);
+                            if cap.is_none() {
+                                crate::log::log("shot", "屏幕抓取失败，本条成就不会保存截图");
+                            }
+                            ShotJob {
+                                dir,
+                                title: req.title.clone(),
+                                mon,
+                                cap: cap.map(|d| (w, h, d)),
+                                saved: false,
+                            }
+                        });
                         active = Some(Active {
                             content: ToastContent {
                                 label: req.label,
                                 title: req.title,
+                                desc: req.desc,
                                 percent: req.percent,
                             },
                             icon,
+                            style: req.style,
                             scale: s,
                             start: Instant::now(),
                             x,
                             y,
                             shown: false,
+                            shot,
                         });
                     }
                 }
@@ -1160,12 +1922,48 @@ mod imp {
                     if t >= TOTAL + 0.05 {
                         finished = true;
                     } else {
-                        let canvas = render_scene(&mut scene, &a.content, a.icon.as_ref(), t, a.scale);
+                        let canvas = render_scene(
+                            &mut scene,
+                            &a.content,
+                            a.icon.as_ref(),
+                            t,
+                            a.scale,
+                            a.style,
+                        );
                         if !a.shown {
                             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                             a.shown = true;
                         }
                         layer.present(&canvas, a.x, a.y);
+                        if let Some(job) = a.shot.as_mut() {
+                            if !job.saved && t >= CAPTURE_AT {
+                                job.saved = true;
+                                if let Some((w, h, data)) = job.cap.take() {
+                                    let rgba = composite_capture(
+                                        data,
+                                        w as usize,
+                                        h as usize,
+                                        &canvas,
+                                        a.x - job.mon.left,
+                                        a.y - job.mon.top,
+                                    );
+                                    let path = crate::shots::next_shot_path(&job.dir, &job.title);
+                                    std::thread::spawn(move || {
+                                        if crate::shots::save_png(&path, w as u32, h as u32, &rgba) {
+                                            crate::log::log(
+                                                "shot",
+                                                &format!("成就截图已保存 {}", path.display()),
+                                            );
+                                        } else {
+                                            crate::log::log(
+                                                "shot",
+                                                &format!("成就截图保存失败 {}", path.display()),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        }
                         std::thread::sleep(Duration::from_millis(4));
                     }
                 } else {
@@ -1209,32 +2007,146 @@ mod tests {
         let _ = image::save_buffer(&path, &rgb, cv.w as u32, cv.h as u32, image::ColorType::Rgb8);
     }
 
+    fn sample_content() -> ToastContent {
+        ToastContent {
+            label: "获得成就".into(),
+            title: "声名远扬".into(),
+            desc: "完成一次看似不可能的挑战".into(),
+            percent: Some(10.0),
+        }
+    }
+
     #[test]
     fn renders_wow_toast_frames() {
         let mut scene = Scene::load();
         assert!(scene.fonts.title.is_some(), "需要系统楷体或微软雅黑字体");
         let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
-        let content = ToastContent {
-            label: "获得成就".into(),
-            title: "声名远扬".into(),
-            percent: Some(10.0),
-        };
-        let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0);
+        let content = sample_content();
+        let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow);
         assert_eq!(steady.w, 800);
         assert_eq!(steady.h, 342);
         save_preview(&steady, "steady.png");
-        let flash = render_scene(&mut scene, &content, Some(&icon_img), 0.55, 2.0);
+        let flash = render_scene(&mut scene, &content, Some(&icon_img), 0.55, 2.0, Style::Wow);
         save_preview(&flash, "flash.png");
-        let fade = render_scene(&mut scene, &content, Some(&icon_img), 0.08, 2.0);
+        let fade = render_scene(&mut scene, &content, Some(&icon_img), 0.08, 2.0, Style::Wow);
         save_preview(&fade, "fadein.png");
         // 长标题两行 + 无图兜底 + 无百分比
         let long = ToastContent {
             label: "获得成就".into(),
             title: "Master of the Entirely Unnecessary Grind".into(),
+            desc: String::new(),
             percent: Some(4.7),
         };
-        let img = render_scene(&mut scene, &long, None, 2.2, 2.0);
+        let img = render_scene(&mut scene, &long, None, 2.2, 2.0, Style::Wow);
         save_preview(&img, "long-fallback.png");
+    }
+
+    fn alpha_pixels(cv: &Canvas) -> usize {
+        cv.data.chunks_exact(4).filter(|p| p[3] > 16).count()
+    }
+
+    #[test]
+    fn renders_platform_styles() {
+        let mut scene = Scene::load();
+        assert!(scene.fonts.ui.is_some() && scene.fonts.ui_bold.is_some(), "需要微软雅黑或 Segoe UI 字体");
+        let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
+        let content = sample_content();
+        for style in [Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
+            let key = style.key();
+            let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style);
+            assert_eq!((steady.w, steady.h), (800, 342));
+            assert!(alpha_pixels(&steady) > 20_000, "{} 样式应绘制出卡片", key);
+            save_preview(&steady, &format!("style-{}.png", key));
+            // 入场动画各阶段都应能正常渲染（不 panic、不全空）
+            for t in [0.05f32, 0.12, 0.25, 0.4] {
+                let f = render_scene(&mut scene, &content, Some(&icon_img), t, 1.0, style);
+                assert_eq!((f.w, f.h), (400, 171));
+            }
+            // 无图 + 无描述 + 长标题 + 无百分比
+            let long = ToastContent {
+                label: format!("{} 成就解锁", key.to_uppercase()),
+                title: "Master of the Entirely Unnecessary Grind".into(),
+                desc: String::new(),
+                percent: None,
+            };
+            let img = render_scene(&mut scene, &long, None, 2.0, 2.0, style);
+            save_preview(&img, &format!("style-{}-fallback.png", key));
+            assert!(alpha_pixels(&img) > 20_000);
+        }
+    }
+
+    #[test]
+    fn style_parse_and_platform_auto() {
+        assert_eq!(Style::parse("wow"), Style::Wow);
+        assert_eq!(Style::parse("XBOX"), Style::Xbox);
+        assert_eq!(Style::parse("ps5"), Style::PlayStation);
+        assert_eq!(Style::parse("switch"), Style::Nintendo);
+        assert_eq!(Style::parse("unknown"), Style::Wow);
+        assert_eq!(Style::parse_setting("auto", "steam"), Style::Steam);
+        assert_eq!(Style::parse_setting("auto", "xbox"), Style::Xbox);
+        assert_eq!(Style::parse_setting("auto", "playstation"), Style::PlayStation);
+        assert_eq!(Style::parse_setting("auto", "nintendo"), Style::Nintendo);
+        assert_eq!(Style::parse_setting("auto", "epic"), Style::Xbox);
+        assert_eq!(Style::parse_setting("playstation", "steam"), Style::PlayStation);
+    }
+
+    #[test]
+    fn platform_motion_settles_and_unfolds() {
+        // 入场动画结束后，各风格都应落在最终位置（无残留位移）
+        for style in [Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
+            let (dx, dy, alpha, clip) = motion_state(style, 1.0, 1.0);
+            assert!(dx.abs() < 0.01 && dy.abs() < 0.01, "{:?} 残留位移", style);
+            assert!((alpha - 1.0).abs() < 1e-6, "{:?} 透明度", style);
+            if let Some((y0, y1)) = clip {
+                let c = CARD2_Y + CARD2_H * 0.5;
+                assert!(y0 < c - CARD2_H * 0.5 && y1 > c + CARD2_H * 0.5);
+            }
+        }
+        // Xbox 展开：起始时可见高度小于卡片高度
+        let (_, _, a0, clip0) = motion_state(Style::Xbox, 0.05, 1.0);
+        assert!(a0 < 1.0);
+        let (y0, y1) = clip0.unwrap();
+        assert!(y1 - y0 < CARD2_H * 0.8);
+        // PlayStation 起始在卡片上方
+        let (_, dy_ps, _, _) = motion_state(Style::PlayStation, 0.03, 1.0);
+        assert!(dy_ps < -5.0);
+        // Steam 起始在右侧
+        let (dx_st, _, _, _) = motion_state(Style::Steam, 0.03, 1.0);
+        assert!(dx_st > 5.0);
+    }
+
+    #[test]
+    fn composite_capture_puts_toast_over_background() {
+        let canvas = Canvas::new(8, 8);
+        let bg = vec![40u8; 8 * 8 * 4];
+        // 在 (1,2) 处放一个完全不透明的红点（预乘 RGBA）
+        let mut canvas = canvas;
+        let i = (2 * 8 + 1) * 4;
+        canvas.data[i] = 255;
+        canvas.data[i + 3] = 255;
+        let out = composite_capture(bg, 8, 8, &canvas, 0, 0);
+        let di = (2 * 8 + 1) * 4;
+        assert_eq!(&out[di..di + 4], &[255, 0, 0, 255]);
+        // 未覆盖的像素保持背景
+        assert_eq!(&out[0..4], &[40, 40, 40, 40]);
+        // 半透明像素做 alpha 合成
+        let mut half = Canvas::new(8, 8);
+        let hi = (0 * 8 + 0) * 4;
+        half.data[hi] = 128; // 预乘红 50%
+        half.data[hi + 3] = 128;
+        let out2 = composite_capture(vec![0u8; 8 * 8 * 4], 8, 8, &half, 0, 0);
+        assert_eq!(out2[0], 128);
+        assert_eq!(out2[3], 255);
+    }
+
+    #[test]
+    fn truncates_single_line_titles() {
+        let mut face = load_system_font(&["msyh.ttc", "simsun.ttc"], 0).unwrap();
+        let s = truncate_line(&mut face, "声名远扬", 29.0, 468.0);
+        assert_eq!(s, "声名远扬");
+        let long = truncate_line(&mut face, "Master of the Entirely Unnecessary Grind", 29.0, 468.0);
+        assert!(long.ends_with('…'));
+        assert!(face.width(&long, 29.0) <= 468.5);
     }
 
     #[test]
@@ -1270,3 +2182,4 @@ mod tests {
         assert!(lines[1].ends_with('…'));
     }
 }
+

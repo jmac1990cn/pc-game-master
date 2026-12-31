@@ -52,7 +52,9 @@ fn default_settings() -> Value {
         "screensaverIdleMin": 3,
         "achievementToast": true,
         "achievementToastPosition": "bottom-right",
-        "achievementToastScale": 1.0
+        "achievementToastScale": 1.0,
+        "achievementToastStyle": "wow",
+        "achievementScreenshot": true
     })
 }
 

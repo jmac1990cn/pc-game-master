@@ -96,6 +96,10 @@ pub struct SettingsState {
     pub ach_toast: bool,
     pub ach_position: String,
     pub ach_scale: f32,
+    pub ach_style: String,
+    pub ach_shot: bool,
+    pub ach_shots_dir: String,
+    pub ach_bridge_text: String,
     pub ach_steam_text: String,
 }
 
@@ -676,6 +680,16 @@ impl App {
             .and_then(|v| v.as_f64())
             .unwrap_or(1.0)
             .clamp(0.5, 2.5) as f32;
+        let ach_style = {
+            let v = backend::get_str(&s, "achievementToastStyle");
+            if v.is_empty() { "wow".to_string() } else { v.to_string() }
+        };
+        let ach_info2 = self.backend.achievement_shots_info();
+        let ach_shots_dir = backend::get_str(&ach_info2, "dir").to_string();
+        let ach_bridge_text = format!(
+            "其他平台没有本地成就文件，可通过本地接口推送：POST http://127.0.0.1:{}/achievement（JSON：platform / title / desc / game / percent / icon），或命令行：pc-game-master.exe --ach-toast --platform epic --title \"成就名\" --game \"游戏名\"",
+            backend::get_i64(&ach_info2, "port")
+        );
         self.settings = Some(SettingsState {
             tab: 0,
             scan_steam: backend::get_bool(&s, "scanSteam", false),
@@ -705,6 +719,10 @@ impl App {
             ach_toast: backend::get_bool(&s, "achievementToast", true),
             ach_position,
             ach_scale,
+            ach_style,
+            ach_shot: backend::get_bool(&s, "achievementScreenshot", true),
+            ach_shots_dir,
+            ach_bridge_text,
             ach_steam_text,
         });
     }
@@ -756,20 +774,46 @@ impl App {
             "achievementToast": st.ach_toast,
             "achievementToastPosition": if st.ach_position.is_empty() { "bottom-right".to_string() } else { st.ach_position.clone() },
             "achievementToastScale": ((st.ach_scale.clamp(0.5, 2.5) as f64) * 100.0).round() / 100.0,
+            "achievementToastStyle": if st.ach_style.is_empty() { "wow".to_string() } else { st.ach_style.clone() },
+            "achievementScreenshot": st.ach_shot,
         });
         self.backend.settings_set(&patch);
         self.refresh_list();
         self.status("设置已保存 · 扫描项改动重启后生效（或点右上角刷新）");
     }
 
-    /// 设置页里点「预览弹窗」：按当前界面上的位置 / 缩放立即弹一条示例
+    /// 设置页里点「预览弹窗」：按当前界面上的位置 / 缩放 / 样式立即弹一条示例
     pub fn preview_ach_toast(&mut self) {
-        let (pos, scale) = match &self.settings {
-            Some(st) => (st.ach_position.clone(), st.ach_scale),
-            None => ("bottom-right".to_string(), 1.0),
+        let (pos, scale, style) = match &self.settings {
+            Some(st) => (st.ach_position.clone(), st.ach_scale, st.ach_style.clone()),
+            None => ("bottom-right".to_string(), 1.0, "wow".to_string()),
         };
-        self.backend.preview_achievement_toast(&pos, scale);
+        self.backend.preview_achievement_toast(&pos, scale, &style);
         self.status("已弹出成就弹窗预览（约 6 秒）");
+    }
+
+    /// 设置页「打开截图文件夹」：打开成就截图总目录
+    pub fn open_ach_shots_dir(&mut self) {
+        let r = self.backend.open_achievement_shots_root();
+        if backend::get_bool(&r, "ok", false) {
+            self.status(format!("已打开成就截图目录：{}", backend::get_str(&r, "path")));
+        } else {
+            let msg = backend::get_str(&r, "message").to_string();
+            self.status(if msg.is_empty() { "打开截图目录失败".into() } else { msg });
+        }
+    }
+
+    /// 详情页「截图」按钮：打开（必要时创建）该游戏的成就截图文件夹
+    pub fn open_game_shots(&mut self, id: &str) {
+        let Some(g) = self.game_by_id(id).cloned() else { return };
+        let name = backend::get_str(&g, "name").to_string();
+        let r = self.backend.open_achievement_shots(&name);
+        if backend::get_bool(&r, "ok", false) {
+            self.status(format!("已打开该游戏的成就截图目录：{}", backend::get_str(&r, "path")));
+        } else {
+            let msg = backend::get_str(&r, "message").to_string();
+            self.status(if msg.is_empty() { "打开截图目录失败".into() } else { msg });
+        }
     }
 
     pub fn open_add(&mut self) {
@@ -1425,7 +1469,7 @@ impl App {
                 if !vertical {
                     // 弹窗：左右切分页 / 高亮按钮由鼠标决定，这里只切分页
                     if let Some(st) = &mut self.settings {
-                        st.tab = ((st.tab as i32 + step + 5) % 5) as usize;
+                        st.tab = ((st.tab as i32 + step + 6) % 6) as usize;
                     }
                     if let Some(m) = &mut self.manage {
                         m.tab = ((m.tab as i32 + step + 4) % 4) as usize;
@@ -1510,7 +1554,7 @@ impl App {
         }
         let Some(id) = self.detail_target_id() else { return 0 };
         let Some(g) = self.game_by_id(&id) else { return 0 };
-        5 + if backend::get_str(g, "platform") == "manual" { 1 } else { 0 }
+        6 + if backend::get_str(g, "platform") == "manual" { 1 } else { 0 }
     }
 
     pub fn activate_detail_action(&mut self, idx: usize) {
@@ -1551,7 +1595,8 @@ impl App {
                 self.open_game_save(&id);
             }
             3 => self.open_folder_of(&g),
-            4 => {
+            4 => self.open_game_shots(&id),
+            5 => {
                 if overlay {
                     self.close_detail();
                 }

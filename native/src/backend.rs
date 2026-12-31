@@ -15,6 +15,7 @@ use crate::playtime;
 use crate::procs;
 use crate::savesdir;
 use crate::scanner;
+use crate::shots;
 use crate::state::AppState;
 use crate::steamlaunch;
 use crate::store::Store;
@@ -41,6 +42,32 @@ pub enum Ev {
     DlcDone { id: String, seq: u64, result: Value },
     ScanFolderDone { result: Vec<Value> },
     Quit,
+}
+
+/// 成就弹窗相关设置的快照
+struct AchCfg {
+    enabled: bool,
+    position: String,
+    scale: f32,
+    style: String,
+    screenshot: bool,
+}
+
+/// 平台展示名（用于外部推送的默认小标题与截图文件夹名）
+pub fn platform_display(pf: &str) -> String {
+    match pf.trim().to_ascii_lowercase().as_str() {
+        "steam" => "Steam".into(),
+        "epic" => "EPIC GAMES".into(),
+        "ubisoft" | "ubi" => "UBISOFT".into(),
+        "xbox" => "XBOX".into(),
+        "battlenet" | "bnet" => "BATTLE.NET".into(),
+        "gog" => "GOG".into(),
+        "ea" => "EA".into(),
+        "playstation" | "ps" => "PLAYSTATION".into(),
+        "nintendo" | "switch" => "NINTENDO".into(),
+        "" => String::new(),
+        other => other.to_ascii_uppercase(),
+    }
 }
 
 pub struct Backend {
@@ -217,6 +244,10 @@ impl Backend {
             ctx: Mutex::new(None),
             ach_watch: Mutex::new(None),
         });
+        // 本地成就推送接口（HTTP 127.0.0.1）：供 Xbox / Epic / 育碧等无本地成就文件的平台接入
+        crate::bridge::start(me.clone());
+        // 预热弹窗线程（提前加载贴图与字体，避免首次成就弹窗等待）
+        toast::warm_up();
         (me, rx)
     }
 
@@ -231,9 +262,9 @@ impl Backend {
         }
     }
 
-    /* ----------------------------- 成就弹窗（魔兽风） ----------------------------- */
+    /* ----------------------------- 成就弹窗 ----------------------------- */
 
-    fn achievement_cfg(&self) -> (bool, String, f32) {
+    fn achievement_cfg(&self) -> AchCfg {
         let s = self.state.store.get_settings();
         let enabled = s.get("achievementToast").and_then(|v| v.as_bool()).unwrap_or(true);
         let pos = s
@@ -246,7 +277,23 @@ impl Backend {
             .get("achievementToastScale")
             .and_then(|v| v.as_f64())
             .unwrap_or(1.0) as f32;
-        (enabled, pos, scale.clamp(0.5, 2.5))
+        let style = s
+            .get("achievementToastStyle")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or("wow")
+            .to_string();
+        let screenshot = s
+            .get("achievementScreenshot")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        AchCfg {
+            enabled,
+            position: pos,
+            scale: scale.clamp(0.5, 2.5),
+            style,
+            screenshot,
+        }
     }
 
     /// 停止当前会话的成就监视线程（游戏退出 / 切换游戏时调用）
@@ -271,36 +318,214 @@ impl Backend {
         if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
-        let (enabled, position, scale) = self.achievement_cfg();
-        if !enabled {
+        let cfg = self.achievement_cfg();
+        if !cfg.enabled {
             log("ach", "成就弹窗已在设置中关闭");
             return;
         }
+        let game_name = vstr(game, "name").to_string();
+        let style = toast::Style::parse_setting(&cfg.style, "steam");
+        let shot_dir = if cfg.screenshot {
+            Some(shots::game_dir(&game_name))
+        } else {
+            None
+        };
         let cache_dir = self.state.store.user_data().join("achievement_cache");
         let appid_log = appid.clone();
-        let position_show = position.clone();
+        let position_show = cfg.position.clone();
+        let scale = cfg.scale;
         let watcher = achievements::start(appid, cache_dir, move |ev| {
             log(
                 "ach",
                 &format!(
-                    "弹出成就弹窗 名称={} 解锁率={:?}",
-                    ev.title, ev.percent
+                    "弹出成就弹窗 名称={} 解锁率={:?} 样式={} 自动截图={}",
+                    ev.title,
+                    ev.percent,
+                    style.key(),
+                    shot_dir.is_some()
                 ),
             );
-            toast::show(&ev.title, ev.percent, ev.icon, &position_show, scale);
+            toast::show(toast::ToastRequest {
+                title: ev.title,
+                desc: ev.desc,
+                label: "获得成就".to_string(),
+                percent: ev.percent,
+                icon: ev.icon,
+                position: position_show.clone(),
+                scale,
+                style,
+                shot_dir: shot_dir.clone(),
+            });
         });
         *self.ach_watch.lock().unwrap() = Some(watcher);
         log(
             "ach",
             &format!(
-                "已启动成就监视 appid={} 位置={} 缩放={:.2}",
-                appid_log, position, scale
+                "已启动成就监视 appid={} 位置={} 缩放={:.2} 样式设置={} 自动截图={}",
+                appid_log, cfg.position, cfg.scale, cfg.style, cfg.screenshot
             ),
         );
     }
 
-    pub fn preview_achievement_toast(&self, position: &str, scale: f32) {
-        toast::preview(position, scale.clamp(0.5, 2.5));
+    pub fn preview_achievement_toast(&self, position: &str, scale: f32, style: &str) {
+        let st = toast::Style::parse_setting(style, "steam");
+        toast::preview(position, scale.clamp(0.5, 2.5), st, None);
+    }
+
+    /// 外部平台（Xbox / Epic / 育碧 / GOG / 战网 / EA…）推送成就：本地 HTTP 接口与命令行共用
+    pub fn external_achievement(&self, v: &Value) -> Result<(), String> {
+        let title = v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return Err("title 不能为空".into());
+        }
+        let cfg = self.achievement_cfg();
+        if !cfg.enabled {
+            return Err("成就弹窗已在设置中关闭".into());
+        }
+        let platform = v
+            .get("platform")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let desc = v.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let game = v
+            .get("game")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let percent = v
+            .get("percent")
+            .and_then(|x| {
+                x.as_f64().or_else(|| {
+                    x.as_str()
+                        .and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok())
+                })
+            })
+            .map(|x| x as f32)
+            .filter(|x| x.is_finite() && *x >= 0.0 && *x <= 100.0);
+        let icon = v
+            .get("icon")
+            .and_then(|x| x.as_str())
+            .filter(|p| !p.is_empty())
+            .and_then(|p| std::fs::read(p).ok());
+        let style = match v
+            .get("style")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) if !s.eq_ignore_ascii_case("auto") => toast::Style::parse_setting(s, &platform),
+            _ => toast::Style::parse_setting(&cfg.style, &platform),
+        };
+        let default_label = if platform.is_empty() || platform == "steam" {
+            "获得成就".to_string()
+        } else {
+            format!("{} 成就解锁", platform_display(&platform))
+        };
+        let label = v
+            .get("label")
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or(default_label);
+        let position = v
+            .get("position")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| cfg.position.clone());
+        let scale = v
+            .get("scale")
+            .and_then(|x| x.as_f64())
+            .map(|x| x as f32)
+            .unwrap_or(cfg.scale)
+            .clamp(0.5, 2.5);
+        let want_shot = v
+            .get("screenshot")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(cfg.screenshot);
+        let game_for_dir = if game.is_empty() {
+            if platform.is_empty() {
+                shots::FALLBACK_GAME.to_string()
+            } else {
+                platform_display(&platform)
+            }
+        } else {
+            game
+        };
+        let shot_dir = if want_shot {
+            Some(shots::game_dir(&game_for_dir))
+        } else {
+            None
+        };
+        log(
+            "ach",
+            &format!(
+                "外部成就推送 平台={} 名称={} 样式={} 截图={}",
+                if platform.is_empty() { "未指定" } else { &platform },
+                title,
+                style.key(),
+                want_shot
+            ),
+        );
+        toast::show(toast::ToastRequest {
+            title,
+            desc,
+            label,
+            percent,
+            icon,
+            position,
+            scale,
+            style,
+            shot_dir,
+        });
+        Ok(())
+    }
+
+    /// 打开某款游戏的成就截图目录（不存在则创建）
+    pub fn open_achievement_shots(&self, game_name: &str) -> Value {
+        let dir = shots::game_dir(game_name);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return json!({ "ok": false, "message": format!("创建截图目录失败：{}", e) });
+        }
+        let s = dir.to_string_lossy().to_string();
+        if open_folder(&s) {
+            json!({ "ok": true, "path": s })
+        } else {
+            json!({ "ok": false, "message": format!("打开目录失败：{}", s) })
+        }
+    }
+
+    /// 打开成就截图总目录
+    pub fn open_achievement_shots_root(&self) -> Value {
+        let dir = shots::root_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return json!({ "ok": false, "message": format!("创建截图目录失败：{}", e) });
+        }
+        let s = dir.to_string_lossy().to_string();
+        if open_folder(&s) {
+            json!({ "ok": true, "path": s })
+        } else {
+            json!({ "ok": false, "message": format!("打开目录失败：{}", s) })
+        }
+    }
+
+    /// 成就截图 / 外部接口信息（设置页显示）
+    pub fn achievement_shots_info(&self) -> Value {
+        let root = shots::root_dir();
+        let port = crate::bridge::active_port().unwrap_or(crate::bridge::BASE_PORT);
+        json!({
+            "dir": root.to_string_lossy(),
+            "port": port,
+        })
     }
 
     pub fn achievement_steam_info(&self) -> Value {
