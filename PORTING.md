@@ -333,3 +333,9 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
   - `App::update` 去掉「有手柄存在即 16ms 持续重绘」，统一保留 200ms 低频心跳（兜底发现新接入手柄 / 非 XInput 设备）；摇杆按住连发仍由 `tick_gamepad_stick` 以 16ms 刷新，输入延迟体验不变。
 - **版本**：`native/Cargo.toml`、`native/Cargo.lock`、`src-tauri` 三处版本号统一升至 `2.0.2`；`app.rc` 的 FILEVERSION/PRODUCTVERSION 与文件/产品版本为 `2.0.2.0`；新增 `.github/RELEASE_NOTES_v2.0.2.md` 并切换 `release.yml` 的 `body_path`。
 - **验证**：沙箱无 Rust/MSVC 工具链，改动未经本地编译，靠推送 tag 触发 GitHub Actions `release.yml`（`cargo build --release --locked`）构建验证。
+
+### v2.1.0：预览版转正（2026-12-31）
+
+- 将 `2.1.0-beta.1` ～ `2.1.0-beta.5` 汇总为正式版 `v2.1.0`：版本号 `2.1.0`（`native/Cargo.toml`、`native/Cargo.lock`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`），`app.rc` 的 FILEVERSION / PRODUCTVERSION 与文件 / 产品版本改为 `2.1.0.0`。
+- 新增 `.github/RELEASE_NOTES_v2.1.0.md`（正式版说明，汇总成就弹窗、五种样式、背景透明度滑条、成就自动截图与截图入口），`release.yml` 的 `body_path` 指向该文件；tag `v2.1.0` 不带 `-beta/-pre` 后缀，工作流自动发布为非预览版并设为 Latest。
+- README 去掉「预览版」标记，当前版本改为 **2.1.0**，成就弹窗说明锚点同步更新；各 beta 预览版 Release 保留为 Pre-release 存档。
