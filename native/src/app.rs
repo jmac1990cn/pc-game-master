@@ -97,6 +97,7 @@ pub struct SettingsState {
     pub ach_position: String,
     pub ach_scale: f32,
     pub ach_style: String,
+    pub ach_opacity: f32,
     pub ach_shot: bool,
     pub ach_shots_dir: String,
     pub ach_steam_text: String,
@@ -683,6 +684,11 @@ impl App {
             let v = backend::get_str(&s, "achievementToastStyle");
             if v.is_empty() { "wow".to_string() } else { v.to_string() }
         };
+        let ach_opacity = s
+            .get("achievementToastOpacity")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0) as f32;
         let ach_info2 = self.backend.achievement_shots_info();
         let ach_shots_dir = backend::get_str(&ach_info2, "dir").to_string();
         self.settings = Some(SettingsState {
@@ -715,6 +721,7 @@ impl App {
             ach_position,
             ach_scale,
             ach_style,
+            ach_opacity,
             ach_shot: backend::get_bool(&s, "achievementScreenshot", true),
             ach_shots_dir,
             ach_steam_text,
@@ -769,6 +776,7 @@ impl App {
             "achievementToastPosition": if st.ach_position.is_empty() { "bottom-right".to_string() } else { st.ach_position.clone() },
             "achievementToastScale": ((st.ach_scale.clamp(0.5, 2.5) as f64) * 100.0).round() / 100.0,
             "achievementToastStyle": if st.ach_style.is_empty() { "wow".to_string() } else { st.ach_style.clone() },
+            "achievementToastOpacity": st.ach_opacity.clamp(0.0, 100.0).round(),
             "achievementScreenshot": st.ach_shot,
         });
         self.backend.settings_set(&patch);
@@ -778,11 +786,16 @@ impl App {
 
     /// 设置页里点「预览弹窗」：按当前界面上的位置 / 缩放 / 样式立即弹一条示例
     pub fn preview_ach_toast(&mut self) {
-        let (pos, scale, style) = match &self.settings {
-            Some(st) => (st.ach_position.clone(), st.ach_scale, st.ach_style.clone()),
-            None => ("bottom-right".to_string(), 1.0, "wow".to_string()),
+        let (pos, scale, style, opacity) = match &self.settings {
+            Some(st) => (
+                st.ach_position.clone(),
+                st.ach_scale,
+                st.ach_style.clone(),
+                st.ach_opacity,
+            ),
+            None => ("bottom-right".to_string(), 1.0, "wow".to_string(), 100.0),
         };
-        self.backend.preview_achievement_toast(&pos, scale, &style);
+        self.backend.preview_achievement_toast(&pos, scale, &style, opacity);
         self.status("已弹出成就弹窗预览（约 6 秒）");
     }
 

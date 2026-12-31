@@ -783,6 +783,15 @@ impl App {
                                     ui.add(egui::Slider::new(&mut st.ach_scale, 0.6..=2.0).fixed_decimals(1));
                                     ui.label(RichText::new("（实际大小还会乘以系统 DPI 缩放）").size(12.0).color(MUTED));
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("背景透明度").size(13.0));
+                                    ui.add(
+                                        egui::Slider::new(&mut st.ach_opacity, 0.0..=100.0)
+                                            .suffix("%")
+                                            .fixed_decimals(0),
+                                    );
+                                    ui.label(RichText::new("（0% 只剩图标与文字，100% 为样式原始效果）").size(12.0).color(MUTED));
+                                });
                                 ui.add_space(4.0);
                                 ui.checkbox(
                                     &mut st.ach_shot,

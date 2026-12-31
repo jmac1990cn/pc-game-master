@@ -85,6 +85,8 @@ pub struct ToastRequest {
     pub position: String,
     pub scale: f32,
     pub style: Style,
+    /// 背景不透明度（0.0–1.0）：只作用于卡片 / 底框与相关光效，图标、文字、盾牌不受影响
+    pub bg_opacity: f32,
     /// 非空时：弹窗出现时自动截图并保存到该目录
     pub shot_dir: Option<PathBuf>,
 }
@@ -115,7 +117,13 @@ pub fn show(req: ToastRequest) {
 }
 
 /// 设置页「预览弹窗」：用内置示例图标展示完整动画（默认「声名远扬 / 10%」）
-pub fn preview(position: &str, scale: f32, style: Style, shot_dir: Option<PathBuf>) {
+pub fn preview(
+    position: &str,
+    scale: f32,
+    style: Style,
+    shot_dir: Option<PathBuf>,
+    bg_opacity: f32,
+) {
     show(ToastRequest {
         title: "声名远扬".to_string(),
         desc: "完成一次看似不可能的挑战".to_string(),
@@ -125,6 +133,7 @@ pub fn preview(position: &str, scale: f32, style: Style, shot_dir: Option<PathBu
         position: position.to_string(),
         scale,
         style,
+        bg_opacity: bg_opacity.clamp(0.0, 1.0),
         shot_dir,
     });
 }
@@ -870,8 +879,22 @@ fn draw_star(cv: &mut Canvas, cx: f32, cy: f32, outer: f32, inner: f32, col: (u8
     }
 }
 
-/// 卡片本体：发光 + 渐变底 + 2px 主题色描边 + 顶部高光
-fn draw_theme_card(cv: &mut Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
+/// 卡片本体：发光 + 渐变底 + 2px 主题色描边 + 顶部高光；bg_alpha 为背景不透明度（0–1）
+fn draw_theme_card(
+    cv: &mut Canvas,
+    th: &Theme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    s: f32,
+    bg_alpha: f32,
+) {
+    let bg_alpha = bg_alpha.clamp(0.0, 1.0);
+    if bg_alpha <= 0.0 {
+        return;
+    }
     // 1) 外发光（加色）
     if th.glow {
         let spread = 24.0 * s;
@@ -900,7 +923,7 @@ fn draw_theme_card(cv: &mut Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, 
                     th.accent.0 as f32 * g,
                     th.accent.1 as f32 * g,
                     th.accent.2 as f32 * g,
-                    g * 60.0,
+                    g * 60.0 * bg_alpha,
                 );
             }
         }
@@ -916,7 +939,7 @@ fn draw_theme_card(cv: &mut Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, 
             let pxf = px as f32 + 0.5;
             let pyf = py as f32 + 0.5;
             let sd = sd_round_rect(pxf, pyf, x, y, w, h, r);
-            let a = (0.5 - sd).clamp(0.0, 1.0);
+            let a = (0.5 - sd).clamp(0.0, 1.0) * bg_alpha;
             if a <= 0.0 {
                 continue;
             }
@@ -1134,6 +1157,7 @@ fn render_styled_frame(
     icon: Option<&Img>,
     t: f32,
     s: f32,
+    bg_opacity: f32,
 ) -> Canvas {
     let cw = (WIN_W * s).ceil() as usize;
     let ch = (WIN_H * s).ceil() as usize;
@@ -1148,7 +1172,7 @@ fn render_styled_frame(
     let radius = th.radius * s;
 
     // 1) 卡片
-    draw_theme_card(&mut cv, &th, card_x, card_y, card_w, card_h, radius, s);
+    draw_theme_card(&mut cv, &th, card_x, card_y, card_w, card_h, radius, s, bg_opacity);
 
     // 2) 成就图标
     let icon_side = 48.0 * s;
@@ -1177,7 +1201,7 @@ fn render_styled_frame(
                     card_y + (CARD2_H - 85.0) * 0.5 * s,
                     67.0 * s,
                     85.0 * s,
-                    a * 0.9,
+                    a * 0.9 * bg_opacity.clamp(0.0, 1.0),
                     true,
                     (card_x, card_y, card_w, card_h, radius),
                 );
@@ -1369,14 +1393,16 @@ fn render_scene(
     t: f32,
     scale: f32,
     style: Style,
+    bg_opacity: f32,
 ) -> Canvas {
     let s = scale.clamp(0.5, 3.0);
+    let bg_opacity = bg_opacity.clamp(0.0, 1.0);
     if style != Style::Wow {
         let life = lifecycle_alpha(t);
         if life <= 0.0 {
             return Canvas::new((WIN_W * s).ceil() as usize, (WIN_H * s).ceil() as usize);
         }
-        let base = render_styled_frame(scene, style, content, icon, t, s);
+        let base = render_styled_frame(scene, style, content, icon, t, s, bg_opacity);
         let mut out = apply_motion(base, style, t, s);
         if life < 0.999 {
             for v in out.data.iter_mut() {
@@ -1397,22 +1423,24 @@ fn render_scene(
     let center_x = card_x + 162.0 * s;
 
     // 1) 发光（加色，位于卡面下层，向外晕开）
-    let ga = glow_alpha(t);
+    let ga = glow_alpha(t) * bg_opacity;
     if ga > 0.0 {
         draw_img(&mut cv, &scene.assets.glow, 0.0, 0.0, WIN_W * s, WIN_H * s, ga, true);
     }
 
-    // 2) 底框（310×101 整图）
-    draw_img(
-        &mut cv,
-        &scene.assets.frame,
-        card_x,
-        card_y,
-        CARD_W * s,
-        CARD_H * s,
-        1.0,
-        false,
-    );
+    // 2) 底框（310×101 整图）；背景不透明度只作用于底框与发光，图标 / 图标框 / 盾牌 / 文字保持不透明
+    if bg_opacity > 0.0 {
+        draw_img(
+            &mut cv,
+            &scene.assets.frame,
+            card_x,
+            card_y,
+            CARD_W * s,
+            CARD_H * s,
+            bg_opacity,
+            false,
+        );
+    }
 
     // 3) 成就图标（52×52）
     let icon_x = card_x + 14.0 * s;
@@ -1809,6 +1837,7 @@ mod imp {
         icon: Option<Img>,
         style: Style,
         scale: f32,
+        bg_opacity: f32,
         start: Instant,
         x: i32,
         y: i32,
@@ -1908,6 +1937,7 @@ mod imp {
                             icon,
                             style: req.style,
                             scale: s,
+                            bg_opacity: req.bg_opacity.clamp(0.0, 1.0),
                             start: Instant::now(),
                             x,
                             y,
@@ -1929,6 +1959,7 @@ mod imp {
                             t,
                             a.scale,
                             a.style,
+                            a.bg_opacity,
                         );
                         if !a.shown {
                             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -2022,13 +2053,13 @@ mod tests {
         assert!(scene.fonts.title.is_some(), "需要系统楷体或微软雅黑字体");
         let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
         let content = sample_content();
-        let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow);
+        let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow, 1.0);
         assert_eq!(steady.w, 800);
         assert_eq!(steady.h, 342);
         save_preview(&steady, "steady.png");
-        let flash = render_scene(&mut scene, &content, Some(&icon_img), 0.55, 2.0, Style::Wow);
+        let flash = render_scene(&mut scene, &content, Some(&icon_img), 0.55, 2.0, Style::Wow, 1.0);
         save_preview(&flash, "flash.png");
-        let fade = render_scene(&mut scene, &content, Some(&icon_img), 0.08, 2.0, Style::Wow);
+        let fade = render_scene(&mut scene, &content, Some(&icon_img), 0.08, 2.0, Style::Wow, 1.0);
         save_preview(&fade, "fadein.png");
         // 长标题两行 + 无图兜底 + 无百分比
         let long = ToastContent {
@@ -2037,7 +2068,7 @@ mod tests {
             desc: String::new(),
             percent: Some(4.7),
         };
-        let img = render_scene(&mut scene, &long, None, 2.2, 2.0, Style::Wow);
+        let img = render_scene(&mut scene, &long, None, 2.2, 2.0, Style::Wow, 1.0);
         save_preview(&img, "long-fallback.png");
     }
 
@@ -2053,13 +2084,13 @@ mod tests {
         let content = sample_content();
         for style in [Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
             let key = style.key();
-            let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style);
+            let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style, 1.0);
             assert_eq!((steady.w, steady.h), (800, 342));
             assert!(alpha_pixels(&steady) > 20_000, "{} 样式应绘制出卡片", key);
             save_preview(&steady, &format!("style-{}.png", key));
             // 入场动画各阶段都应能正常渲染（不 panic、不全空）
             for t in [0.05f32, 0.12, 0.25, 0.4] {
-                let f = render_scene(&mut scene, &content, Some(&icon_img), t, 1.0, style);
+                let f = render_scene(&mut scene, &content, Some(&icon_img), t, 1.0, style, 1.0);
                 assert_eq!((f.w, f.h), (400, 171));
             }
             // 无图 + 无描述 + 长标题 + 无百分比
@@ -2069,10 +2100,36 @@ mod tests {
                 desc: String::new(),
                 percent: None,
             };
-            let img = render_scene(&mut scene, &long, None, 2.0, 2.0, style);
+            let img = render_scene(&mut scene, &long, None, 2.0, 2.0, style, 1.0);
             save_preview(&img, &format!("style-{}-fallback.png", key));
             assert!(alpha_pixels(&img) > 20_000);
         }
+    }
+
+    fn alpha_sum(cv: &Canvas) -> u64 {
+        cv.data.chunks_exact(4).map(|p| p[3] as u64).sum()
+    }
+
+    #[test]
+    fn background_opacity_scales_card_only() {
+        let mut scene = Scene::load();
+        assert!(scene.fonts.title.is_some() && scene.fonts.ui.is_some());
+        let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
+        let content = sample_content();
+        for style in [Style::Wow, Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
+            let full = alpha_sum(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style, 1.0));
+            let half = alpha_sum(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style, 0.5));
+            let zero = alpha_sum(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, style, 0.0));
+            assert!(full > 0, "{:?} 渲染为空", style);
+            // 0% 时仍保留图标 / 文字 / 盾牌，但背景像素完全透明
+            assert!(zero > 0 && zero * 100 < full * 35, "{:?} 0% 应只剩前景元素: full={} zero={}", style, full, zero);
+            // 50% 时总不透明度应明显低于 100%，且高于 0%
+            assert!(half * 100 < full * 80 && half * 100 > full * 25, "{:?} 50% 比例异常: full={} half={}", style, full, half);
+        }
+        // 导出两张对照图便于肉眼检查（魔兽 50% / Xbox 50%）
+        save_preview(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow, 0.5), "opacity-wow-50.png");
+        save_preview(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Xbox, 0.5), "opacity-xbox-50.png");
+        save_preview(&render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow, 0.0), "opacity-wow-0.png");
     }
 
     #[test]

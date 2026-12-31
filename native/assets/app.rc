@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 2,1,0,3
-PRODUCTVERSION 2,1,0,3
+FILEVERSION 2,1,0,4
+PRODUCTVERSION 2,1,0,4
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -12,11 +12,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "PC Game Master"
       VALUE "FileDescription", "PC Game Master"
-      VALUE "FileVersion", "2.1.0.3"
+      VALUE "FileVersion", "2.1.0.4"
       VALUE "InternalName", "pc-game-master"
       VALUE "OriginalFilename", "pc-game-master.exe"
       VALUE "ProductName", "PC Game Master"
-      VALUE "ProductVersion", "2.1.0.3"
+      VALUE "ProductVersion", "2.1.0.4"
     END
   END
   BLOCK "VarFileInfo"

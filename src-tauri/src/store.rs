@@ -53,6 +53,7 @@ fn default_settings() -> Value {
         "achievementToast": true,
         "achievementToastPosition": "bottom-right",
         "achievementToastScale": 1.0,
+        "achievementToastOpacity": 100,
         "achievementToastStyle": "wow",
         "achievementScreenshot": true
     })

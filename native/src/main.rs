@@ -103,7 +103,12 @@ fn main() -> eframe::Result<()> {
             .map(|s| toast::Style::parse(&s))
             .unwrap_or(toast::Style::Wow);
         let shot = std::env::var_os("PCM_TOAST_SHOT_DIR").map(std::path::PathBuf::from);
-        toast::preview("bottom-center", 1.0, style, shot);
+        let opacity = std::env::var("PCM_TOAST_OPACITY")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|v| (v / 100.0).clamp(0.0, 1.0))
+            .unwrap_or(1.0);
+        toast::preview("bottom-center", 1.0, style, shot, opacity);
         let wait_ms = std::env::var("PCM_TOAST_DEMO_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())

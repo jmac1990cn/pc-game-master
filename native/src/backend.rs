@@ -51,6 +51,8 @@ struct AchCfg {
     scale: f32,
     style: String,
     screenshot: bool,
+    /// 背景不透明度（0.0–1.0）
+    opacity: f32,
 }
 
 pub struct Backend {
@@ -268,12 +270,19 @@ impl Backend {
             .get("achievementScreenshot")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let opacity = s
+            .get("achievementToastOpacity")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(100.0)
+            .clamp(0.0, 100.0) as f32
+            / 100.0;
         AchCfg {
             enabled,
             position: pos,
             scale: scale.clamp(0.5, 2.5),
             style,
             screenshot,
+            opacity,
         }
     }
 
@@ -315,6 +324,7 @@ impl Backend {
         let appid_log = appid.clone();
         let position_show = cfg.position.clone();
         let scale = cfg.scale;
+        let cfg_opacity = cfg.opacity;
         let watcher = achievements::start(appid, cache_dir, move |ev| {
             log(
                 "ach",
@@ -335,6 +345,7 @@ impl Backend {
                 position: position_show.clone(),
                 scale,
                 style,
+                bg_opacity: cfg_opacity,
                 shot_dir: shot_dir.clone(),
             });
         });
@@ -342,15 +353,21 @@ impl Backend {
         log(
             "ach",
             &format!(
-                "已启动成就监视 appid={} 位置={} 缩放={:.2} 样式设置={} 自动截图={}",
-                appid_log, cfg.position, cfg.scale, cfg.style, cfg.screenshot
+                "已启动成就监视 appid={} 位置={} 缩放={:.2} 样式设置={} 背景不透明度={:.0}% 自动截图={}",
+                appid_log, cfg.position, cfg.scale, cfg.style, cfg.opacity * 100.0, cfg.screenshot
             ),
         );
     }
 
-    pub fn preview_achievement_toast(&self, position: &str, scale: f32, style: &str) {
+    pub fn preview_achievement_toast(&self, position: &str, scale: f32, style: &str, opacity: f32) {
         let st = toast::Style::parse_setting(style, "steam");
-        toast::preview(position, scale.clamp(0.5, 2.5), st, None);
+        toast::preview(
+            position,
+            scale.clamp(0.5, 2.5),
+            st,
+            None,
+            (opacity / 100.0).clamp(0.0, 1.0),
+        );
     }
 
     /// 打开某款游戏的成就截图目录（不存在则创建）
