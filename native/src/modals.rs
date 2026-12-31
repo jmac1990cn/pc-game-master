@@ -785,13 +785,19 @@ impl App {
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("背景透明度").size(13.0));
-                                    ui.add(
+                                    ui.spacing_mut().slider_width = 280.0;
+                                    let resp = ui.add(
                                         egui::Slider::new(&mut st.ach_opacity, 0.0..=100.0)
+                                            .step_by(1.0)
                                             .suffix("%")
                                             .fixed_decimals(0),
                                     );
-                                    ui.label(RichText::new("（0% 只剩图标与文字，100% 为样式原始效果）").size(12.0).color(MUTED));
+                                    // 拖动时按整数百分比吸附，避免出现 43.7% 这类小数
+                                    if resp.changed() {
+                                        st.ach_opacity = st.ach_opacity.round().clamp(0.0, 100.0);
+                                    }
                                 });
+                                hint(ui, "拖动滑条选择 0%–100%：0% 只剩图标、文字与盾牌，100% 为样式原始效果（只影响背景，图标 / 文字 / 盾牌始终不透明）。");
                                 ui.add_space(4.0);
                                 ui.checkbox(
                                     &mut st.ach_shot,
