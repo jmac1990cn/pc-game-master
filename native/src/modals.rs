@@ -35,7 +35,7 @@ fn ach_style_label(style: &str) -> &'static str {
         "playstation" => "PlayStation",
         "steam" => "Steam",
         "nintendo" => "Nintendo Switch",
-        "auto" => "自动（跟随平台）",
+        "auto" => "自动（Steam 风格）",
         _ => "魔兽世界（默认）",
     }
 }
@@ -754,7 +754,7 @@ impl App {
                                                 ("playstation", "PlayStation"),
                                                 ("steam", "Steam"),
                                                 ("nintendo", "Nintendo Switch"),
-                                                ("auto", "自动（跟随平台）"),
+                                                ("auto", "自动（Steam 风格）"),
                                             ] {
                                                 ui.selectable_value(&mut st.ach_style, val.to_string(), label);
                                             }
@@ -798,10 +798,7 @@ impl App {
                                         act = Some("open_ach_shots");
                                     }
                                 });
-                                hint(ui, "预览会在桌面弹出约 6 秒的示例弹窗，无需启动游戏；预览不会保存截图。");
-                                section_title(ui, "其他平台（Xbox / Epic / 育碧 / GOG / 战网 / EA 等）");
-                                hint(ui, &st.ach_bridge_text);
-                                hint(ui, "这些平台没有本地成就文件，无法像 Steam 一样直接读取；上面的本地接口会套用这里选择的样式、位置、缩放与自动截图设置，也可以在游戏详情页点「截图」打开对应游戏的截图文件夹。");
+                                hint(ui, "预览会在桌面弹出约 6 秒的示例弹窗，无需启动游戏；预览不会保存截图。游戏详情页也有「截图」按钮，可直接打开该游戏的截图文件夹。");
                                 section_title(ui, "数据来源与注意事项");
                                 hint(ui, &st.ach_steam_text);
                                 hint(ui, "解锁检测读取 Steam 本地文件（UserGameStats / UserGameStatsSchema / achievementscache），首次进入游戏时把已解锁列表记为基线，之后只对新解锁弹窗；全球解锁百分比来自 Steam 公开接口并缓存在本机，断网时用旧缓存。");

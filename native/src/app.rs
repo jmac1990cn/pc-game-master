@@ -99,7 +99,6 @@ pub struct SettingsState {
     pub ach_style: String,
     pub ach_shot: bool,
     pub ach_shots_dir: String,
-    pub ach_bridge_text: String,
     pub ach_steam_text: String,
 }
 
@@ -686,10 +685,6 @@ impl App {
         };
         let ach_info2 = self.backend.achievement_shots_info();
         let ach_shots_dir = backend::get_str(&ach_info2, "dir").to_string();
-        let ach_bridge_text = format!(
-            "其他平台没有本地成就文件，可通过本地接口推送：POST http://127.0.0.1:{}/achievement（JSON：platform / title / desc / game / percent / icon），或命令行：pc-game-master.exe --ach-toast --platform epic --title \"成就名\" --game \"游戏名\"",
-            backend::get_i64(&ach_info2, "port")
-        );
         self.settings = Some(SettingsState {
             tab: 0,
             scan_steam: backend::get_bool(&s, "scanSteam", false),
@@ -722,7 +717,6 @@ impl App {
             ach_style,
             ach_shot: backend::get_bool(&s, "achievementScreenshot", true),
             ach_shots_dir,
-            ach_bridge_text,
             ach_steam_text,
         });
     }
