@@ -1,6 +1,6 @@
 [package]
 name = "pc-game-master"
-version = "2.1.3"
+version = "2.1.4"
 description = "PC Game Master —— Windows 游戏管理前端（Tauri 2 重写版）"
 authors = ["王总"]
 license = "MIT"

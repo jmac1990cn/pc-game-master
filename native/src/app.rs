@@ -284,6 +284,15 @@ impl App {
         app.apply_filter();
         // 手柄状态变化唤醒线程：只在 XInput 状态变化时唤醒重绘，避免有手柄时持续 60fps 重绘
         crate::padwake::spawn(app.ctx.clone(), app.padwake_paused.clone());
+        // 启动完成约 5 秒后，在后台静默做一次工作集回收（相当于最小化时的内存整理）：
+        // 启动阶段分配后已闲置的物理页会还给系统，窗口状态与画面不受影响
+        let _ = std::thread::Builder::new()
+            .name("startup-trim".into())
+            .spawn(|| {
+                std::thread::sleep(Duration::from_secs(5));
+                crate::backend::trim_working_set();
+                crate::log::log("app", "启动完成 5 秒后已在后台整理内存（EmptyWorkingSet）");
+            });
         app
     }
 

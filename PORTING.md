@@ -377,3 +377,10 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
   - `native/src/images.rs`：纹理缓存键把路径分隔符统一为 `/`（修掉同一背景图正/反斜杠两种 URL 写法导致每帧缓存未命中的问题）。
 - **验证**：`cargo test --release toast::` 9 项通过；本地 GNU 工具链 `cargo build --release --locked` 通过；实机（桌面模式）启动工作集 760MB → **212MB**，最小化 7MB，还原 21MB；成就弹窗 `PCM_TOAST_DEMO` 截图核对 wow / xbox 两种样式排版正常（弹窗进程单独运行 24MB / 48MB，改前约 530MB）。
 - **版本**：统一升至 `2.1.3`（native Cargo.toml/lock、app.rc `2,1,3,0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.1.3.md`，`release.yml` body_path 切换。
+
+### v2.1.4：启动约 5 秒后后台静默整理内存（2027-01-01）
+
+- **需求**：启动完成约 5 秒后在后台静默做一次类似最小化的内存清理，把 100MB+ 的工作集压下来，不影响正常窗口。
+- **实现**：`native/src/app.rs` 在 `App::new` 末尾用 `std::thread::Builder`（名 `startup-trim`）起后台线程，`sleep(5s)` 后调用已有的 `backend::trim_working_set()`（Windows `EmptyWorkingSet`），并写一条日志；只执行一次，不改窗口状态、不重建/刷新界面，被回收页面在后续使用时按需换入。
+- **验证**：本地 GNU 工具链 `cargo build --release --locked` 通过；实机桌面模式实测（窗口全程可见、未最小化）：启动后 214MB → 6 秒时 3.5MB → 8s 13MB / 12s 15MB → 20s 起约 49MB 稳态（后台元数据与周期重绘重新换入部分页面）。
+- **版本**：统一升至 `2.1.4`（native Cargo.toml/lock、app.rc `2,1,4,0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.1.4.md`，`release.yml` body_path 切换。
