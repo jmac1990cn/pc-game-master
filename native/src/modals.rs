@@ -4,9 +4,11 @@ use crate::app::*;
 use crate::backend;
 use crate::images::ImageCache;
 use crate::theme::{self, *};
+use crate::update::UpdatePhase;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, Id, Layout, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui};
 use chrono::Datelike;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 fn btn(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).color(TEXT))
@@ -157,6 +159,187 @@ impl App {
         }
         if self.power_confirm.is_some() {
             self.paint_power_confirm(&ctx);
+        }
+        if self.update.is_some() {
+            self.paint_update_modal(&ctx);
+        }
+    }
+
+    /* ============================= 自动更新弹窗 ============================= */
+
+    fn paint_update_modal(&mut self, ctx: &egui::Context) {
+        let Some(u) = self.update.as_ref() else { return };
+        let info = u.info.clone();
+        let phase = u.phase.clone();
+        let error = u.error.clone();
+        let progress = u.progress.load(Ordering::Relaxed);
+        let screen = ctx.screen_rect();
+        let card_w = 560.0f32.min(screen.width() - 80.0);
+        let mut close = false;
+        let mut action: Option<&'static str> = None;
+
+        egui::Area::new(Id::new("update_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                // 同一层内先画整屏遮罩（并拦截点击），再画卡片，保证卡片在最上层
+                let _ = ui.interact(screen, Id::new("update_modal_backdrop"), Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0, Color32::from_rgba_unmultiplied(4, 6, 10, 178));
+                modal_card_frame().show(ui, |ui| {
+                    ui.set_width(card_w);
+                    title_row(ui, &format!("发现新版本 v{}", info.version), &mut close);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("当前版本 v{}", crate::update::current_version()))
+                                .size(13.0)
+                                .color(MUTED),
+                        );
+                        ui.label(RichText::new("→").size(13.0).color(MUTED));
+                        ui.label(
+                            RichText::new(format!("最新正式版 v{}", info.version))
+                                .font(bold_font(14.0))
+                                .color(ACCENT),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    if !info.notes.trim().is_empty() {
+                        ui.label(RichText::new("更新说明").size(12.0).color(MUTED));
+                        ScrollArea::vertical().max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(info.notes.trim()).size(12.5).color(TEXT)).wrap(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                    }
+                    match &phase {
+                        UpdatePhase::Prompt => {
+                            if info.asset_url.is_empty() {
+                                hint(ui, "该版本没有提供可直接下载的程序，请点击下方「打开发布页」手动下载。");
+                            } else {
+                                let size = if info.asset_size > 0 {
+                                    format!("（{:.1} MB）", info.asset_size as f64 / 1048576.0)
+                                } else {
+                                    String::new()
+                                };
+                                let name = if info.asset_name.is_empty() {
+                                    "新版本程序"
+                                } else {
+                                    info.asset_name.as_str()
+                                };
+                                hint(
+                                    ui,
+                                    &format!(
+                                        "点击「立即更新」将下载 {} {}，下载完成后自动重启并完成更新。",
+                                        name, size
+                                    ),
+                                );
+                            }
+                            hint(ui, "不更新不影响当前版本正常使用；关闭提示后可随时打开发布页手动下载。");
+                        }
+                        UpdatePhase::Downloading => {
+                            let total = info.asset_size;
+                            let frac = if total > 0 {
+                                (progress as f32 / total as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let text = if total > 0 {
+                                format!(
+                                    "正在下载… {:.1} / {:.1} MB",
+                                    progress as f64 / 1048576.0,
+                                    total as f64 / 1048576.0
+                                )
+                            } else {
+                                format!("正在下载… {:.1} MB", progress as f64 / 1048576.0)
+                            };
+                            ui.add(egui::ProgressBar::new(frac).text(text));
+                            hint(ui, "下载完成后会自动重启并完成更新；点击「取消下载」可中止。");
+                        }
+                        UpdatePhase::Ready { .. } => {
+                            hint(ui, "下载完成，正在重启并完成更新…");
+                        }
+                        UpdatePhase::Failed => {
+                            let msg = if error.is_empty() {
+                                "更新失败".to_string()
+                            } else {
+                                format!("更新失败：{}", error)
+                            };
+                            ui.label(RichText::new(msg).size(13.0).color(DANGER));
+                            hint(ui, "可以重试下载，或打开发布页手动下载；关闭提示不影响当前版本正常使用。");
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("发布页：{}", info.page_url))
+                                .size(11.5)
+                                .color(MUTED),
+                        )
+                        .truncate(),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &phase {
+                            UpdatePhase::Prompt => {
+                                if ui.add(btn("稍后")).clicked() {
+                                    close = true;
+                                }
+                                if ui.add(btn("打开发布页")).clicked() {
+                                    action = Some("open_page");
+                                }
+                                if !info.asset_url.is_empty() && ui.add(btn_primary("立即更新")).clicked() {
+                                    action = Some("download");
+                                }
+                            }
+                            UpdatePhase::Downloading => {
+                                if ui.add(btn("取消下载")).clicked() {
+                                    close = true;
+                                }
+                            }
+                            UpdatePhase::Ready { .. } => {
+                                if ui.add(btn("稍后重启")).clicked() {
+                                    close = true;
+                                }
+                                if ui.add(btn_primary("立即重启更新")).clicked() {
+                                    action = Some("install");
+                                }
+                            }
+                            UpdatePhase::Failed => {
+                                if ui.add(btn("关闭")).clicked() {
+                                    close = true;
+                                }
+                                if ui.add(btn("打开发布页")).clicked() {
+                                    action = Some("open_page");
+                                }
+                                if !info.asset_url.is_empty() && ui.add(btn_primary("重试")).clicked() {
+                                    action = Some("download");
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+
+        if let Some(a) = action {
+            match a {
+                "open_page" => self.open_update_page(),
+                "download" => self.start_update_download(),
+                "install" => {
+                    let ready_path = match self.update.as_ref().map(|u| &u.phase) {
+                        Some(UpdatePhase::Ready { path, .. }) => Some(path.clone()),
+                        _ => None,
+                    };
+                    if let Some(p) = ready_path {
+                        self.install_update_and_restart(&p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close {
+            self.dismiss_update();
         }
     }
 
@@ -667,6 +850,26 @@ impl App {
                                         });
                                     });
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.add(btn("检查更新")).clicked() {
+                                            act = Some("check_update");
+                                        }
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "当前版本 v{} · 启动时自动检查 GitHub 最新正式版，也可手动检查",
+                                                        crate::update::current_version()
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(MUTED),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+                                });
                             }
                             1 => {
                                 ui.checkbox(
@@ -882,6 +1085,10 @@ impl App {
                 "self_test" => {
                     self.settings = None;
                     self.gamepad_modal = true;
+                }
+                "check_update" => {
+                    self.status("正在检查更新…");
+                    self.backend.check_update_async(true);
                 }
                 "preview_ach" => self.preview_ach_toast(),
                 "open_ach_shots" => self.open_ach_shots_dir(),

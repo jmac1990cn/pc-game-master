@@ -384,3 +384,17 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
 - **实现**：`native/src/app.rs` 在 `App::new` 末尾用 `std::thread::Builder`（名 `startup-trim`）起后台线程，`sleep(5s)` 后调用已有的 `backend::trim_working_set()`（Windows `EmptyWorkingSet`），并写一条日志；只执行一次，不改窗口状态、不重建/刷新界面，被回收页面在后续使用时按需换入。
 - **验证**：本地 GNU 工具链 `cargo build --release --locked` 通过；实机桌面模式实测（窗口全程可见、未最小化）：启动后 214MB → 6 秒时 3.5MB → 8s 13MB / 12s 15MB → 20s 起约 49MB 稳态（后台元数据与周期重绘重新换入部分页面）。
 - **版本**：统一升至 `2.1.4`（native Cargo.toml/lock、app.rc `2,1,4,0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.1.4.md`，`release.yml` body_path 切换。
+
+### v2.2.0：新增自动更新（检查 GitHub 正式版 / 下载 / 重启覆盖更新）（2027-01-01）
+
+- **需求**：启动后查询 GitHub 发布页，若正式版版本号高于当前版本则提示升级；支持一键下载并在完成后重启更新；同时提供具体发布页链接，允许用户关闭提示后自行更新；不更新不影响当前版本使用。
+- **实现**：
+  - 新增 `native/src/update.rs`：
+    - `check_latest()` 用 `netfetch::get_json` 请求 `https://api.github.com/repos/jmac1990cn/pc-game-master/releases/latest`（GitHub `/releases/latest` 只返回非草稿、非预发布正式版，代码里仍校验 `draft`/`prerelease`），解析 `tag_name` 按语义版本 (major, minor, patch) 与 `CARGO_PKG_VERSION` 比较，严格大于才提示；资产优先选 `pc-game-master.exe`，否则第一个 `.exe`。返回版本、更新说明、`html_url` 发布页、下载地址与大小。
+    - `download_asset()` 流式下载到 `%TEMP%\PCGameMasterUpdate\pc-game-master.exe.part`（进度原子变量、可取消），校验大小与 `MZ` 头后改名；`can_write_dir()` 提前探测程序目录写权限。
+    - 更新助手：下载完成后用**新下载的程序自身**以 `--apply-update <原程序路径>` 启动（`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`），`main.rs` 最前面拦截该参数执行 `run_apply_update`：等待旧进程退出（重试覆盖 120×250ms），`fs::copy` 覆盖原程序后拉起原路径；覆盖失败也会重新拉起原程序并写 `update.log`，不会弄丢程序。
+  - `backend.rs`：`Ev` 新增 `UpdateChecked { info, error, manual }` 与 `UpdateDownloaded { ok, path, message }`；新增 `check_update_async(manual)`（自动检查延迟 2 秒、失败仅日志；手动检查把结果/错误回传界面）与 `download_update_async(info, dest, progress, cancel)`。
+  - `app.rs`：`App` 新增 `update: Option<UpdateState>`；`App::new` 末尾启动自动检查；事件处理（提示出现时退出屏保并显示状态）；`dismiss_update()`（关闭提示，下载中同时置取消标志）、`open_update_page()`、`start_update_download()`、`update_primary_action()`、`install_update_and_restart()`（权限检查 → 启动助手 → `before_exit` → 关闭窗口）。`tick` 中驱动下载进度重绘，并在 `Ready` 到达 `apply_at`（下载完成后 1.4 秒）自动安装重启；`tick_screensaver` / `active_layer` 在更新弹窗期间阻止屏保与背景操作。键盘：Enter 主操作、Esc 关闭；手柄：A 主操作、B 关闭、X 打开发布页（桌面模式同样生效）。
+  - `modals.rs`：新增 `paint_update_modal`（单 Area 内先画整屏遮罩并拦截点击，再画卡片）：显示当前版本 → 最新版本、更新说明（可滚动）、发布页具体 URL 与「打开发布页」按钮、立即更新/下载进度条/取消/重试/立即重启更新/稍后重启等状态按钮；设置 → 常规 增加当前版本与「检查更新」按钮（`act = check_update`）。
+- **版本**：统一升至 `2.2.0`（native Cargo.toml/lock、app.rc `2,2,0,0` / `2.2.0.0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.2.0.md`，`release.yml` body_path 切换。
+- **验证**：本地 GNU 工具链 `cargo check --release --locked` 无警告、`cargo test --release --locked update::` 3 项通过（版本比较、Release 解析、本地 HTTP 流式下载与大小校验）、`cargo build --release --locked` 通过；临时把版本号改低后实机启动（桌面模式）：自动检查发现 v2.1.4 并弹出更新提示（截图核对标题/版本/更新说明/发布页 URL/按钮），按 Esc 关闭提示后应用正常可用；按 Enter 点「立即更新」后弹窗进入下载中状态（进度条与「取消下载」正常显示，临时目录出现持续增长的 `.part` 文件，因本机访问 GitHub 下载带宽极低未等待下完）；单独验证更新助手 `--apply-update`：旧进程运行时覆盖失败并重试，旧进程退出后成功覆盖目标程序（去掉测试用尾部标记）、拉起新进程并写出启动日志。

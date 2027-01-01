@@ -43,6 +43,10 @@ pub enum Ev {
     Meta { purpose: &'static str, appid: String, result: Value },
     DlcDone { id: String, seq: u64, result: Value },
     ScanFolderDone { result: Vec<Value> },
+    /// 检查更新结果（manual=true 为用户主动在设置里点「检查更新」）
+    UpdateChecked { info: Option<crate::update::UpdateInfo>, error: Option<String>, manual: bool },
+    /// 更新包下载结束
+    UpdateDownloaded { ok: bool, path: String, message: String },
     Quit,
 }
 
@@ -238,6 +242,68 @@ impl Backend {
 
     pub fn set_ctx(&self, ctx: egui::Context) {
         *self.ctx.lock().unwrap() = Some(ctx);
+    }
+
+    /* ----------------------------- 自动更新 ----------------------------- */
+
+    /// 后台检查 GitHub 最新正式版 Release。
+    /// 启动自动检查（manual=false）会稍等 2 秒再发请求，失败只写日志不打扰用户；
+    /// 手动检查（manual=true）会通过事件把结果/错误回传给界面显示状态提示。
+    pub fn check_update_async(self: &Arc<Self>, manual: bool) {
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+            if !manual {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            match crate::update::check_latest() {
+                Ok(info) => {
+                    if let Some(i) = &info {
+                        log(
+                            "update",
+                            &format!("发现新版本 {}（当前 v{}）", i.tag, crate::update::current_version()),
+                        );
+                    } else if manual {
+                        log("update", "检查更新：当前已是最新正式版");
+                    }
+                    me.emit_ev(Ev::UpdateChecked { info, error: None, manual });
+                }
+                Err(e) => {
+                    log("update", &format!("检查更新失败：{}", e));
+                    me.emit_ev(Ev::UpdateChecked { info: None, error: Some(e), manual });
+                }
+            }
+        });
+    }
+
+    /// 后台下载更新包到 `dest`（进度写入共享原子变量，取消标志置 true 可中止）
+    pub fn download_update_async(
+        self: &Arc<Self>,
+        info: crate::update::UpdateInfo,
+        dest: PathBuf,
+        progress: Arc<AtomicU64>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let me = self.clone();
+        let _ = std::thread::Builder::new().name("update-download".into()).spawn(move || {
+            match crate::update::download_asset(&info.asset_url, &dest, info.asset_size, &progress, &cancel) {
+                Ok(()) => {
+                    log("update", &format!("更新包下载完成：{}", dest.display()));
+                    me.emit_ev(Ev::UpdateDownloaded {
+                        ok: true,
+                        path: dest.to_string_lossy().to_string(),
+                        message: String::new(),
+                    });
+                }
+                Err(e) => {
+                    log("update", &format!("更新包下载失败：{}", e));
+                    me.emit_ev(Ev::UpdateDownloaded {
+                        ok: false,
+                        path: String::new(),
+                        message: e,
+                    });
+                }
+            }
+        });
     }
 
     pub fn emit_ev(&self, ev: Ev) {

@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "pc-game-master-native"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "ab_glyph",
  "chrono",

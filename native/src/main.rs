@@ -13,6 +13,7 @@ mod padwake;
 mod shots;
 mod theme;
 mod toast;
+mod update;
 mod views;
 
 // ---- 复用 Tauri 版后端纯 Rust 模块 ----
@@ -95,6 +96,13 @@ fn acquire_single_instance() -> bool {
 }
 
 fn main() -> eframe::Result<()> {
+    // 自动更新助手模式：由旧版本以 `--apply-update <原程序路径>` 启动，
+    // 等待旧进程退出后把自身覆盖到原程序位置并重新启动，不打开界面
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s == "--apply-update").unwrap_or(false) {
+        let target = args.get(2).cloned().unwrap_or_default();
+        update::run_apply_update(&target);
+    }
     // 开发 / 诊断：设置环境变量 PCM_TOAST_DEMO=1 时只弹一次成就弹窗演示后退出，不启动主界面
     // 可用 PCM_TOAST_STYLE=xbox|playstation|steam|nintendo|wow 选择样式；PCM_TOAST_SHOT_DIR 指定截图目录
     if std::env::var_os("PCM_TOAST_DEMO").is_some() {

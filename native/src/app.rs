@@ -3,6 +3,7 @@
 use crate::backend::{self, Backend, Ev};
 use crate::images::ImageCache;
 use crate::theme;
+use crate::update::{UpdatePhase, UpdateState};
 use eframe::egui::{self, Color32, Context, Key, ViewportCommand};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -209,6 +210,8 @@ pub struct App {
     pub(crate) suspended: bool,
     /// 后台手柄唤醒线程的暂停开关（挂起时置 true，游戏里按手柄不再反复唤醒界面）
     pub(crate) padwake_paused: Arc<AtomicBool>,
+    /// 自动更新提示 / 下载状态（发现新版本时出现；关闭后为 None，不影响当前版本使用）
+    pub(crate) update: Option<UpdateState>,
 }
 
 impl App {
@@ -280,6 +283,7 @@ impl App {
             pending_redraw: false,
             suspended: false,
             padwake_paused: Arc::new(AtomicBool::new(false)),
+            update: None,
         };
         app.apply_filter();
         // 手柄状态变化唤醒线程：只在 XInput 状态变化时唤醒重绘，避免有手柄时持续 60fps 重绘
@@ -293,6 +297,8 @@ impl App {
                 crate::backend::trim_working_set();
                 crate::log::log("app", "启动完成 5 秒后已在后台整理内存（EmptyWorkingSet）");
             });
+        // 启动后后台检查 GitHub 最新正式版（延迟 2 秒，不阻塞启动、失败静默）
+        app.backend.check_update_async(false);
         app
     }
 
@@ -979,6 +985,55 @@ impl App {
                         .collect();
                 }
             }
+            Ev::UpdateChecked { info, error, manual } => {
+                if let Some(info) = info {
+                    let ver = info.version.clone();
+                    if self.update.is_none() {
+                        self.update = Some(UpdateState::new(info));
+                        self.ss_active = false;
+                        self.last_input = Instant::now();
+                        self.status(format!("发现新版本 v{}，可点击「立即更新」", ver));
+                    } else if manual {
+                        self.status(format!("发现新版本 v{}", ver));
+                    }
+                } else if manual {
+                    if let Some(err) = error {
+                        self.status(format!("检查更新失败：{}", err));
+                    } else {
+                        self.status(format!(
+                            "当前已是最新正式版 v{}",
+                            crate::update::current_version()
+                        ));
+                    }
+                }
+            }
+            Ev::UpdateDownloaded { ok, path, message } => {
+                let mut status_msg: Option<String> = None;
+                if let Some(u) = &mut self.update {
+                    if matches!(u.phase, UpdatePhase::Downloading) {
+                        if ok {
+                            let p = std::path::PathBuf::from(path);
+                            if p.exists() {
+                                u.phase = UpdatePhase::Ready {
+                                    path: p,
+                                    apply_at: Instant::now() + Duration::from_millis(1400),
+                                };
+                                u.error.clear();
+                                status_msg = Some(format!("v{} 下载完成，即将重启完成更新", u.info.version));
+                            } else {
+                                u.phase = UpdatePhase::Failed;
+                                u.error = "下载完成但找不到更新文件".into();
+                            }
+                        } else {
+                            u.phase = UpdatePhase::Failed;
+                            u.error = if message.is_empty() { "下载失败".into() } else { message };
+                        }
+                    }
+                }
+                if let Some(m) = status_msg {
+                    self.status(m);
+                }
+            }
             Ev::Quit => {
                 self.quit = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1108,6 +1163,16 @@ impl App {
             }
         }
         if keys.is_empty() && scroll.length_sq() == 0.0 {
+            return;
+        }
+
+        // 更新提示弹窗：Enter 执行主操作（立即更新 / 立即重启更新），Esc 关闭提示
+        if self.update.is_some() {
+            if keys.contains(&Key::Escape) {
+                self.dismiss_update();
+            } else if !typing && keys.contains(&Key::Enter) {
+                self.update_primary_action();
+            }
             return;
         }
 
@@ -1431,6 +1496,19 @@ impl App {
             }
             return;
         }
+        // 更新提示弹窗：A 执行主操作（立即更新 / 立即重启更新），B 关闭提示，X 打开发布页
+        if self.update.is_some() {
+            if let GpAct::Button(b) = act {
+                match b {
+                    gilrs::Button::South => self.update_primary_action(),
+                    gilrs::Button::East => self.dismiss_update(),
+                    gilrs::Button::West => self.open_update_page(),
+                    _ => {}
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
         // 电源确认弹窗（关机 / 重启 / 关闭）：A 确认，B 取消（桌面模式下同样生效）
         if self.power_confirm.is_some() {
             if let GpAct::Button(b) = act {
@@ -1525,7 +1603,7 @@ impl App {
             "shutdown"
         } else if self.power_menu {
             "power"
-        } else if self.is_modal_open() {
+        } else if self.is_modal_open() || self.update.is_some() {
             "modal"
         } else if self.detail_id.is_some() {
             "detail"
@@ -1742,6 +1820,111 @@ impl App {
         self.apply_filter();
     }
 
+    /* ----------------------------- 自动更新 ----------------------------- */
+
+    /// 关闭更新提示（下载中则同时取消下载）。关闭后当前版本照常使用，可随时从发布页手动下载。
+    pub fn dismiss_update(&mut self) {
+        if let Some(u) = self.update.take() {
+            if matches!(u.phase, UpdatePhase::Downloading) {
+                u.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        self.last_input = Instant::now();
+    }
+
+    /// 在系统默认浏览器打开发布页（具体 Release 链接）
+    pub fn open_update_page(&mut self) {
+        let url = self
+            .update
+            .as_ref()
+            .map(|u| {
+                if u.info.page_url.is_empty() {
+                    crate::update::RELEASES_PAGE.to_string()
+                } else {
+                    u.info.page_url.clone()
+                }
+            })
+            .unwrap_or_else(|| crate::update::RELEASES_PAGE.to_string());
+        if !backend::open_external(&url) {
+            self.status("打开浏览器失败，请手动访问发布页");
+        }
+    }
+
+    /// 开始后台下载新版本
+    pub fn start_update_download(&mut self) {
+        let Some(u) = &mut self.update else { return };
+        if u.info.asset_url.is_empty() {
+            u.phase = UpdatePhase::Failed;
+            u.error = "该版本没有可自动下载的安装包，请打开发布页手动下载".into();
+            return;
+        }
+        u.cancel.store(false, Ordering::Relaxed);
+        u.progress.store(0, Ordering::Relaxed);
+        u.error.clear();
+        u.phase = UpdatePhase::Downloading;
+        let info = u.info.clone();
+        let progress = u.progress.clone();
+        let cancel = u.cancel.clone();
+        let dest = crate::update::download_target();
+        self.backend.download_update_async(info, dest, progress, cancel);
+        self.status("开始下载新版本…");
+    }
+
+    fn update_fail(&mut self, msg: String) {
+        if let Some(u) = &mut self.update {
+            u.phase = UpdatePhase::Failed;
+            u.error = msg;
+        }
+    }
+
+    /// 主操作：提示阶段 → 开始下载；下载完成阶段 → 立即重启更新
+    pub fn update_primary_action(&mut self) {
+        let phase = match &self.update {
+            Some(u) => u.phase.clone(),
+            None => return,
+        };
+        match phase {
+            UpdatePhase::Prompt | UpdatePhase::Failed => self.start_update_download(),
+            UpdatePhase::Downloading => {}
+            UpdatePhase::Ready { path, .. } => self.install_update_and_restart(&path),
+        }
+    }
+
+    /// 启动更新助手覆盖当前程序并退出本进程；新程序会在旧进程退出后自动拉起
+    pub fn install_update_and_restart(&mut self, new_exe: &std::path::Path) {
+        let target = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                self.update_fail(format!("无法定位当前程序：{}", e));
+                return;
+            }
+        };
+        if !new_exe.exists() {
+            self.update_fail("更新文件已丢失，请重试下载".into());
+            return;
+        }
+        if !crate::update::can_write_dir(&target) {
+            self.update_fail("当前程序所在目录没有写入权限，请打开发布页手动下载更新".into());
+            return;
+        }
+        match crate::update::spawn_apply(new_exe, &target) {
+            Ok(()) => {
+                crate::log::log(
+                    "update",
+                    &format!(
+                        "开始安装更新：v{} -> {}（由更新助手覆盖当前程序并重启）",
+                        self.update.as_ref().map(|u| u.info.version.as_str()).unwrap_or("?"),
+                        target.display()
+                    ),
+                );
+                self.backend.before_exit();
+                self.quit = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(e) => self.update_fail(e),
+        }
+    }
+
     /* ----------------------------- 屏保 ----------------------------- */
 
     /// 摇杆 / D-Pad 方向导航：越过死区立即响应，持续 300ms 后每 85ms 连发（比旧版更跟手、无 D-Pad 双触发）
@@ -1842,7 +2025,7 @@ impl App {
             self.ss_active = false;
             return;
         }
-        if self.gamepad_modal {
+        if self.gamepad_modal || self.update.is_some() {
             return;
         }
         if self.mode_desktop && !self.power_menu {
@@ -1866,7 +2049,11 @@ impl App {
         let st = self.backend.state.store.get_settings();
         let enabled = backend::get_bool(&st, "screensaverOnIdle", true);
         let idle_min = backend::get_i64(&st, "screensaverIdleMin").max(1) as u64;
-        let blocked = self.game_running || self.is_modal_open() || self.power_menu || self.detail_id.is_some();
+        let blocked = self.game_running
+            || self.is_modal_open()
+            || self.update.is_some()
+            || self.power_menu
+            || self.detail_id.is_some();
         if self.ss_active {
             if blocked {
                 self.ss_active = false;
@@ -1917,6 +2104,32 @@ impl App {
     /* ----------------------------- 主循环 ----------------------------- */
 
     pub fn tick(&mut self, ctx: &Context) {
+        // 更新下载进度 / 下载完成后延时自动重启更新
+        let ready_to_apply = if let Some(u) = &self.update {
+            match &u.phase {
+                UpdatePhase::Downloading => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                    None
+                }
+                UpdatePhase::Ready { path, apply_at } => {
+                    if Instant::now() >= *apply_at {
+                        Some(path.clone())
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(path) = ready_to_apply {
+            self.install_update_and_restart(&path);
+            if self.quit {
+                return;
+            }
+        }
         // 游戏结束恢复兜底：窗口还在最小化 / 还没真正全屏时补发命令（最多重试 2 秒）
         if let Some(t) = self.restore_pending {
             let (minimized, fullscreen) = ctx.input(|i| {
