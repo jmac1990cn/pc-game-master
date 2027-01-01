@@ -12,7 +12,8 @@
 //! 唤醒窗口（160ms）确保 gilrs 的 WGI 事件被界面取走，输入延迟依旧很低。
 
 #[cfg(windows)]
-pub fn spawn(ctx: egui::Context) {
+pub fn spawn(ctx: egui::Context, paused: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::HMODULE;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -64,6 +65,12 @@ pub fn spawn(ctx: egui::Context) {
         let mut prev = [u32::MAX; 4];
         let mut keep_awake_until: Option<Instant> = None;
         loop {
+            // 挂起（窗口最小化 / 游戏运行）期间不轮询、不唤醒重绘
+            if paused.load(Ordering::Relaxed) {
+                keep_awake_until = None;
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             let now = Instant::now();
             let mut changed = false;
             for i in 0..4u32 {
@@ -107,4 +114,4 @@ pub fn spawn(ctx: egui::Context) {
 }
 
 #[cfg(not(windows))]
-pub fn spawn(_ctx: egui::Context) {}
+pub fn spawn(_ctx: egui::Context, _paused: std::sync::Arc<std::sync::atomic::AtomicBool>) {}

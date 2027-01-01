@@ -6,6 +6,7 @@ use crate::theme;
 use eframe::egui::{self, Color32, Context, Key, ViewportCommand};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -204,6 +205,10 @@ pub struct App {
 
     pub(crate) quit: bool,
     pub(crate) pending_redraw: bool,
+    /// 后台挂起：窗口最小化（含游戏启动后自动最小化）期间不渲染、不轮播屏保、不响应手柄界面操作
+    pub(crate) suspended: bool,
+    /// 后台手柄唤醒线程的暂停开关（挂起时置 true，游戏里按手柄不再反复唤醒界面）
+    pub(crate) padwake_paused: Arc<AtomicBool>,
 }
 
 impl App {
@@ -273,10 +278,12 @@ impl App {
             gp_names: HashMap::new(),
             quit: false,
             pending_redraw: false,
+            suspended: false,
+            padwake_paused: Arc::new(AtomicBool::new(false)),
         };
         app.apply_filter();
         // 手柄状态变化唤醒线程：只在 XInput 状态变化时唤醒重绘，避免有手柄时持续 60fps 重绘
-        crate::padwake::spawn(app.ctx.clone());
+        crate::padwake::spawn(app.ctx.clone(), app.padwake_paused.clone());
         app
     }
 
@@ -306,6 +313,11 @@ impl App {
     }
 
     pub fn apply_filter(&mut self) {
+        // 挂起期间不保留过滤后的游戏列表副本（省内存），还原时由 exit_suspended 重建
+        if self.suspended {
+            self.filtered.clear();
+            return;
+        }
         let term = self.search.trim().to_lowercase();
         let keep_id = self.filtered.get(self.selected).map(|g| backend::get_str(g, "id").to_string());
         self.filtered = self
@@ -866,6 +878,9 @@ impl App {
                 }
             }
             Ev::ToBigScreen => {
+                self.game_running = false;
+                self.exit_suspended();
+                self.last_input = Instant::now();
                 self.mode_desktop = false;
                 self.window_fullscreen = true;
                 // 游戏启动时窗口被最小化过：最小化状态下只发 Fullscreen(true) 不会把窗口还原出来
@@ -880,16 +895,27 @@ impl App {
             }
             Ev::MemoryTrim => {
                 self.images.clear_big();
+                // 纹理清掉后稍等一拍，把闲置的工作集物理页还给系统
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(400));
+                    crate::backend::trim_working_set();
+                });
             }
             Ev::Minimize => {
+                // 游戏启动：先停掉屏保/动画，再让窗口最小化；真正最小化后 update 会进入挂起
+                self.ss_active = false;
                 self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                self.ctx.request_repaint();
+            }
+            Ev::SessionEnded => {
+                // 游戏会话真正结束（退出 / 超时 / 未检测到进程）：恢复屏保抑制逻辑
+                self.game_running = false;
+                self.ss_active = false;
+                self.last_input = Instant::now();
             }
             Ev::LaunchDone { ok, message } => {
                 self.launching = false;
-                if ok {
-                    // 启动成功：游戏运行期间暂停屏保，直到玩家回到本窗口操作
-                    self.game_running = true;
-                }
+                self.game_running = ok;
                 self.refresh_list();
                 self.status(message);
             }
@@ -1090,6 +1116,14 @@ impl App {
                 self.close_detail();
                 return;
             }
+        }
+
+        // 电源确认弹窗（关机 / 重启 / 关闭）：Enter 确认（Esc 已在上面按取消处理）
+        if self.power_confirm.is_some() {
+            if !typing && keys.contains(&Key::Enter) {
+                self.run_power_confirm();
+            }
+            return;
         }
 
         // 弹窗打开时：只处理分页切换等少量按键
@@ -1294,6 +1328,12 @@ impl App {
     /* ----------------------------- 输入：手柄 ----------------------------- */
 
     fn handle_gamepad(&mut self, ctx: &Context) {
+        self.poll_gamepad(ctx, true);
+    }
+
+    /// 读空 gilrs 事件队列并更新按键/轴状态；`dispatch=false` 时只排空队列不产生任何界面操作
+    /// （后台挂起时用，避免游戏里按手柄触发管家界面、也避免事件在 gilrs 队列里越积越多）
+    fn poll_gamepad(&mut self, ctx: &Context, dispatch: bool) {
         let mut actions: Vec<GpAct> = Vec::new();
         if let Some(g) = &mut self.gilrs {
             loop {
@@ -1307,21 +1347,27 @@ impl App {
                         .map(|p| p.name().to_string())
                         .unwrap_or_else(|| "手柄".into());
                     self.gp_names.insert(idx, name.clone());
-                    actions.push(GpAct::Connected(name));
+                    if dispatch {
+                        actions.push(GpAct::Connected(name));
+                    }
                 }
                 gilrs::EventType::Disconnected => {
                     self.gp_names.remove(&idx);
                     self.gp_buttons.remove(&idx);
                     self.gp_axes.remove(&idx);
                     self.gp_prev.remove(&idx);
-                    actions.push(GpAct::Disconnected);
+                    if dispatch {
+                        actions.push(GpAct::Disconnected);
+                    }
                 }
                 gilrs::EventType::ButtonPressed(b, _) => {
                     let bit = button_bit(b);
                     if bit != 0 {
                         *self.gp_buttons.entry(idx).or_insert(0) |= bit;
                     }
-                    actions.push(GpAct::Button(b));
+                    if dispatch {
+                        actions.push(GpAct::Button(b));
+                    }
                 }
                 gilrs::EventType::ButtonReleased(b, _) => {
                     let bit = button_bit(b);
@@ -1336,18 +1382,25 @@ impl App {
                     if ai < 12 {
                         e[ai] = v;
                     }
-                    actions.push(GpAct::Axis);
+                    if dispatch {
+                        actions.push(GpAct::Axis);
+                    }
                 }
                 _ => {}
                 }
             }
         }
-        for act in actions {
-            self.apply_gp_action(act, ctx);
+        if dispatch {
+            for act in actions {
+                self.apply_gp_action(act, ctx);
+            }
         }
     }
 
     fn apply_gp_action(&mut self, act: GpAct, ctx: &Context) {
+        if self.suspended {
+            return;
+        }
         if matches!(act, GpAct::Connected(_)) || matches!(act, GpAct::Disconnected) {
             self.last_input = Instant::now();
             if let GpAct::Connected(name) = act {
@@ -1367,6 +1420,18 @@ impl App {
             if let GpAct::Button(gilrs::Button::East) = act {
                 self.gamepad_modal = false;
             }
+            return;
+        }
+        // 电源确认弹窗（关机 / 重启 / 关闭）：A 确认，B 取消（桌面模式下同样生效）
+        if self.power_confirm.is_some() {
+            if let GpAct::Button(b) = act {
+                match b {
+                    gilrs::Button::South => self.run_power_confirm(),
+                    gilrs::Button::East => self.power_confirm = None,
+                    _ => {}
+                }
+            }
+            ctx.request_repaint();
             return;
         }
         let layer = self.active_layer();
@@ -1625,6 +1690,49 @@ impl App {
         }
     }
 
+    /* ----------------------------- 后台挂起（最小化） ----------------------------- */
+
+    /// 窗口最小化（游戏启动后自动最小化 / 手动最小化）：进入后台挂起。
+    /// 停止渲染与屏保轮播、暂停手柄唤醒、清掉图片纹理等大头内存，随后把闲置物理页还给系统。
+    fn enter_suspended(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.suspended = true;
+        self.ss_active = false;
+        if self.game_running {
+            // 游戏运行中：关闭弹窗 / 详情页 / 电源菜单，释放其数据（DLC 列表、详情缓存等）
+            self.hide_all_modals();
+            self.close_detail();
+            self.power_menu = false;
+            self.power_confirm = None;
+            self.dlc.data = None;
+            self.dlc.loading = false;
+        }
+        // 释放所有图片纹理与解码缓存
+        self.images.clear_big();
+        // 过滤后的游戏列表是 games 的一份副本，挂起时释放，还原时重建
+        self.filtered = Vec::new();
+        // 暂停 pad-wake 后台线程：游戏里用手柄时不再反复唤醒界面重绘
+        self.padwake_paused.store(true, Ordering::Relaxed);
+        std::thread::spawn(|| {
+            // 等这一帧把释放后的纹理交还给渲染器、窗口完成最小化
+            std::thread::sleep(Duration::from_millis(600));
+            crate::backend::trim_working_set();
+        });
+    }
+
+    /// 窗口从最小化还原：退出挂起，恢复渲染、手柄唤醒与界面操作
+    fn exit_suspended(&mut self) {
+        if !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        self.padwake_paused.store(false, Ordering::Relaxed);
+        self.last_input = Instant::now();
+        self.apply_filter();
+    }
+
     /* ----------------------------- 屏保 ----------------------------- */
 
     /// 摇杆 / D-Pad 方向导航：越过死区立即响应，持续 300ms 后每 85ms 连发（比旧版更跟手、无 D-Pad 双触发）
@@ -1670,17 +1778,18 @@ impl App {
             } else {
                 0
             };
-            let dy = if a[1] > 0.6 {
+            // gilrs 在 Windows（WGI 后端）里 Y 轴正方向是「上」：这里统一成 dy > 0 = 下，与方向键 / 菜单一致
+            let dy = if a[1] < -0.6 {
                 1
-            } else if a[1] < -0.6 {
+            } else if a[1] > 0.6 {
                 -1
             } else if dpad_down {
                 1
             } else if dpad_up {
                 -1
-            } else if a[3] > 0.5 {
-                1
             } else if a[3] < -0.5 {
+                1
+            } else if a[3] > 0.5 {
                 -1
             } else {
                 0
@@ -1739,6 +1848,12 @@ impl App {
     }
 
     fn tick_screensaver(&mut self, ctx: &Context) {
+        // 窗口最小化 / 后台挂起时不跑屏保，也不申请重绘
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if minimized || self.suspended {
+            self.ss_active = false;
+            return;
+        }
         let st = self.backend.state.store.get_settings();
         let enabled = backend::get_bool(&st, "screensaverOnIdle", true);
         let idle_min = backend::get_i64(&st, "screensaverIdleMin").max(1) as u64;
@@ -1966,11 +2081,27 @@ impl eframe::App for App {
             });
         }
 
-        self.images.begin_frame();
-
         while let Ok(ev) = self.rx.try_recv() {
             self.handle_event(ev);
         }
+
+        // 最小化（含游戏启动后的自动最小化）：进入后台挂起，不渲染、不轮播屏保。
+        // restore_pending 期间说明刚收到 ToBigScreen 正在还原窗口，本帧的视口信息可能还是旧的「已最小化」，不要误挂起
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if minimized && !self.suspended && self.restore_pending.is_none() {
+            self.enter_suspended();
+        } else if !minimized && self.suspended {
+            self.exit_suspended();
+        }
+        if self.suspended {
+            // 只排空手柄事件（不触发界面操作），低频心跳确保 gilrs 队列不堆积、
+            // 且窗口被还原时能及时醒来；不重绘、不请求高频重绘
+            self.poll_gamepad(ctx, false);
+            ctx.request_repaint_after(Duration::from_millis(1000));
+            return;
+        }
+
+        self.images.begin_frame();
 
         self.handle_keys(ctx);
         self.handle_gamepad(ctx);

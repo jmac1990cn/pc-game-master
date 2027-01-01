@@ -36,6 +36,8 @@ pub enum Ev {
     ToBigScreen,
     MemoryTrim,
     Minimize,
+    /// 游戏会话真正结束（on_session_end 且非被子启动顶替）
+    SessionEnded,
     LaunchDone { ok: bool, message: String },
     LocalizeDone { result: Value },
     Meta { purpose: &'static str, appid: String, result: Value },
@@ -1457,6 +1459,7 @@ impl Backend {
         if rec.reason == "superseded" {
             return;
         }
+        self.emit_ev(Ev::SessionEnded);
         self.restore_audio(Some("已切回默认音频通道"));
         let started = matches!(rec.reason.as_str(), "exited" | "manual" | "timeout");
         if !started {
@@ -1500,6 +1503,19 @@ fn appid_of_game(g: &Value, appid: &str) -> bool {
     }
     false
 }
+
+/// 把本进程工作集里暂时闲置的物理页还给系统（游戏运行、界面挂起/清理缓存后调用）
+#[cfg(windows)]
+pub fn trim_working_set() {
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_working_set() {}
 
 /// 供 UI 复用的 JSON 小工具
 pub fn get_i64(v: &Value, k: &str) -> i64 {

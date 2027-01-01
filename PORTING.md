@@ -353,3 +353,15 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
   - `native/src/app.rs`：重写 `clear_color()` 返回不透明 `theme::BG`（原 eframe 默认 `rgba_unmultiplied(12,12,12,180)` 半透明清屏），避免半透明清屏帧被采集发白。
 - **版本**：`native/Cargo.toml`、`native/Cargo.lock`、`native/assets/app.rc`（`2,1,1,0` / `2.1.1.0`）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 统一升至 `2.1.1`；新增 `.github/RELEASE_NOTES_v2.1.1.md`，`release.yml` 的 `body_path` 指向该文件；README 当前版本改为 2.1.1、exe 体积说明改为约 15MB。
 - **验证**：本次在临时目录安装最小 Rust 工具链（`x86_64-pc-windows-gnu`，配合 MSYS2 binutils 的 `dlltool`），本地完成 `cargo check --release` 与 `cargo build --release`（产物约 15.1MB），并在桌面模式下实机启动确认 wgpu/DX12 初始化成功、界面与封面渲染正常（截图核对）。最终发布仍由 GitHub Actions（MSVC，`cargo build --release --locked`）构建。
+
+### v2.1.2：后台挂起（修游戏时后台屏保/降内存）、手柄方向与关机确认（2027-01-01）
+
+- **问题 1：游戏启动自动最小化后仍在后台轮播屏保，且希望游戏运行期更省内存。**
+  - 根因：最小化后 `update` 照常跑，`tick_screensaver` 每 500ms 申请重绘并每 5 秒切图轮播；`gilrs` 手柄事件在后台仍走 `apply_gp_action`，游戏里按手柄会悄悄改动管家界面/加载数据；`game_running` 标记会被启动后 1.5 秒内（尚未最小化时）的鼠标/键盘事件清掉，之后空闲计时到点就起屏保（`padwake` 也会被游戏手柄持续唤醒界面）。
+  - 修复：`App` 新增 `suspended` 状态与 `padwake_paused: Arc<AtomicBool>`。窗口最小化（含自动最小化）即进入挂起：`update` 只排空 `rx` 与 gilrs 事件（`poll_gamepad(ctx,false)` 不派发动作），不调用 `tick`、不渲染、不轮播；每秒一次低心跳防止 gilrs 队列堆积并等待还原。还原（`viewport.minimized==false`）即 `exit_suspended` 重建列表并恢复。`restore_pending` 期间不误挂起（避免 ToBigScreen 还原首帧视口信息滞后）。
+  - 内存：挂起时关闭弹窗/详情页（游戏运行中）、释放图片纹理缓存 `images.clear_big()`、DLC 数据、`filtered` 列表副本（`apply_filter` 在挂起时清空跳过重建），并调用 `EmptyWorkingSet`（`backend::trim_working_set`，`windows-sys` 已有 ProcessStatus/Threading 特性，不改依赖）回收工作集；`Ev::MemoryTrim` 也会延时回收一次。本地实测工作集 761MB → 最小化 13~25MB，还原 36MB 起按需回升。
+  - 状态修正：后端 `on_session_end` 新增 `Ev::SessionEnded`（非 superseded），`App` 用它和 `ToBigScreen`/`LaunchDone(ok)` 维护 `game_running`，不再被偶发输入误清。
+- **问题 2：电源菜单左摇杆往下拨高亮却往上走。** gilrs 在 Windows WGI 后端 `LeftStickY` 正方向为「上」，`tick_gamepad_stick` 原来按「正=下」映射；改为 `a[1] < -0.6 => dy=1`、`a[1] > 0.6 => dy=-1`，D-Pad Y 轴 `a[3]` 同步反转，与 D-Pad 按钮/键盘一致。
+- **问题 3：手柄不能确认关机。** 「关机/重启/关闭」的确认弹窗 `power_confirm` 在 modal 层，手柄没有处理（桌面模式还会被提前 return）。`apply_gp_action` 开头新增 `power_confirm` 分支：A(South) 确认、B(East) 取消，桌面/大屏都生效；`handle_keys` 新增 Enter 确认（Esc 仍走 `hide_all_modals` 取消）。
+- **版本**：全部版本号到 `2.1.2`（`native/Cargo.toml`、`native/Cargo.lock`、`native/assets/app.rc` 的 `2,1,2,0`/`2.1.2.0`、`src-tauri` 三处、README 当前版本）；新增 `.github/RELEASE_NOTES_v2.1.2.md`，`release.yml` body_path 切换。
+- **验证**：临时工具链本地 `cargo check --release --locked` 通过并完整构建；实机冒烟：桌面模式启动、最小化 66 秒（屏保空闲设 1 分钟）后还原，PrintWindow 截图确认为正常首页（非屏保）且封面正常，工作集 761MB→13MB→36MB。
