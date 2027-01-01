@@ -12,7 +12,7 @@
 //!     Xbox 展开、PlayStation 下落、Steam 滑入、Nintendo 淡入）；
 //! - 时序：0.2s 淡入 → 4.05s 停留 → 1.5s 淡出；魔兽样式发光 0.76s（峰值 0.6）、
 //!   扫光 0.85s 右移 240px；
-//! - 自动截图：弹窗出现瞬间抓取所在显示器画面，在 t=0.55s 把当前弹窗画布叠加进截图并存为 PNG。
+//! - 自动截图：弹窗出现瞬间抓取所在显示器画面，等发光与扫光都结束（约 1.1s）后把弹窗画布叠加进截图并存为 PNG。
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -165,8 +165,10 @@ const SHINE_START: f32 = 0.20;
 const SHINE_DUR: f32 = 0.85;
 const SHINE_TRAVEL: f32 = 240.0;
 
-/// 自动截图时机：扫光进行中、发光仍明显、入场动画已经结束
-const CAPTURE_AT: f32 = 0.55;
+/// 自动截图时机：等扫光完全扫出卡面（SHINE_START + SHINE_DUR）后再留 50ms 余量，
+/// 避免高亮扫过标题 / 描述时挡住文字；此时发光已结束、入场动画与淡入均已完成，
+/// 仍处于 HOLD 停留段（4.25s 后才开始淡出）。
+const CAPTURE_AT: f32 = SHINE_START + SHINE_DUR + 0.05;
 
 /// 其它平台风格（Xbox / PlayStation / Steam / Nintendo）的卡片布局（逻辑像素）
 const CARD2_X: f32 = 40.0;

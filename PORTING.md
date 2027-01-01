@@ -398,3 +398,10 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
   - `modals.rs`：新增 `paint_update_modal`（单 Area 内先画整屏遮罩并拦截点击，再画卡片）：显示当前版本 → 最新版本、更新说明（可滚动）、发布页具体 URL 与「打开发布页」按钮、立即更新/下载进度条/取消/重试/立即重启更新/稍后重启等状态按钮；设置 → 常规 增加当前版本与「检查更新」按钮（`act = check_update`）。
 - **版本**：统一升至 `2.2.0`（native Cargo.toml/lock、app.rc `2,2,0,0` / `2.2.0.0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.2.0.md`，`release.yml` body_path 切换。
 - **验证**：本地 GNU 工具链 `cargo check --release --locked` 无警告、`cargo test --release --locked update::` 3 项通过（版本比较、Release 解析、本地 HTTP 流式下载与大小校验）、`cargo build --release --locked` 通过；临时把版本号改低后实机启动（桌面模式）：自动检查发现 v2.1.4 并弹出更新提示（截图核对标题/版本/更新说明/发布页 URL/按钮），按 Esc 关闭提示后应用正常可用；按 Enter 点「立即更新」后弹窗进入下载中状态（进度条与「取消下载」正常显示，临时目录出现持续增长的 `.part` 文件，因本机访问 GitHub 下载带宽极低未等待下完）；单独验证更新助手 `--apply-update`：旧进程运行时覆盖失败并重试，旧进程退出后成功覆盖目标程序（去掉测试用尾部标记）、拉起新进程并写出启动日志。
+
+### v2.2.1：成就截图延后到闪光结束（2027-01-01）
+
+- **现象**：成就自动截图里的弹窗正好被金色扫光挡住标题/描述文字（用户实测《Half-Life 2》「起锚！」截图，光带压在成就名上）。
+- **原因**：`native/src/toast.rs` 的 `CAPTURE_AT` 固定为 `0.55s`，此时扫光（`SHINE_START = 0.20`，`SHINE_DUR = 0.85`，即 0.20~1.05s）正扫到卡面中部，发光（0.15~0.91s）也仍在峰值附近。
+- **修复**：`CAPTURE_AT = SHINE_START + SHINE_DUR + 0.05`（约 1.10s），等扫光完全扫出卡面并留 50ms 余量再截图；此时发光已结束、淡入（0.20s）与各平台入场动画（≤0.48s）均完成，仍处于 HOLD 停留段（4.25s 后才开始淡出）。同步更新 `toast.rs` 模块注释与 README 说明。
+- **版本**：统一升至 `2.2.1`（native Cargo.toml/lock、app.rc `2,2,1,0` / `2.2.1.0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.2.1.md`，`release.yml` body_path 切换。

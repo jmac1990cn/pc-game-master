@@ -2,7 +2,7 @@
 
 本软件是由本人借助AI工具编写的一款Windows 平台游戏管理前端。主要目的是把 Steam / Epic / 战网 / 育碧 Connect / Xbox（Game Pass）各平台的已安装游戏聚合成一个大屏启动台，支持自定义封面背景、游戏名中文化、修改器联动启动、存档目录探测、游玩时长统计、音频输出通道切换、空闲屏保与游戏攻略一键检索。与playnite等工具的区别是本工具专注于已安装好的游戏的管理，不做账号登录拉取全游戏库的方案，所有数据拉取更适合中国玩家，本人开发能力有限，仅自娱自乐，欢迎提出意见。
 
-> 当前版本 **2.2.0**，**纯 Rust 重写**（界面 `egui / eframe` + 原生后端），MIT 协议开源。
+> 当前版本 **2.2.1**，**纯 Rust 重写**（界面 `egui / eframe` + 原生后端），MIT 协议开源。
 >
 > 2.1 新增 **Steam 成就弹窗**：启动 Steam 游戏后，解锁成就时弹出成就提示条（默认《魔兽世界》正式服 1:1 复刻样式，盾牌数字为全球解锁百分比），可选 Xbox / PlayStation / Steam / Nintendo Switch 风格，支持成就自动截图。
 >
@@ -117,7 +117,7 @@ cargo build --release
 2.1 起：**从 PC Game Master 启动 Steam 游戏**（且 Steam 已登录、游戏已运行过）后，解锁成就时会在屏幕角落弹出成就提示条。
 
 - **样式**：设置 →「成就弹窗」→ 弹窗样式，可选 魔兽世界（默认，正式服 1:1 复刻）/ Xbox / PlayStation / Steam / Nintendo Switch / 自动（Steam 游戏使用 Steam 风格）。Xbox 展开、PlayStation 下落回弹、Steam 滑入、Nintendo 淡入四种入场动画。
-- **自动截图（默认开启）**：设置 →「成就弹窗」勾选「成就弹窗时自动截图」。弹窗出现时抓取所在显示器的游戏画面，在动画最佳帧（约 0.55s，含发光与扫光）把弹窗合成进去，保存为 PNG：
+- **自动截图（默认开启）**：设置 →「成就弹窗」勾选「成就弹窗时自动截图」。弹窗出现时抓取所在显示器的游戏画面，在动画最佳帧（约 1.1s，发光与扫光均已结束、文字完全清晰）把弹窗合成进去，保存为 PNG：
   `图片\PC Game Master\成就截图\<游戏名>\<YYYYMMDD-HHMMSS>_<成就名>.png`
   弹窗动画结束后仍在后台保存，不影响游戏帧率；同时只弹多个成就时逐条保存。游戏详情页的「截图」按钮会直接打开该游戏的截图文件夹（没有则自动创建），设置页的「打开截图文件夹」打开总目录。独占全屏独占输出（Flip 独占）画面抓不到时，截图会是黑屏，请用无边框全屏 / 窗口化。
 - **数据从哪来（Steam）**：只读 Steam 本地文件 —— 解锁时间读 `appcache/stats/UserGameStats_<账号ID>_<appid>.bin`，成就中文名/图标读 `UserGameStatsSchema_<appid>.bin`，图标优先取 `appcache/achievementscache/<appid>/`，缺失时从 Steam CDN 下载并缓存；全球解锁百分比来自 Steam 公开接口 `GetGlobalAchievementPercentagesForApp/v2` 并缓存 12 小时。不注入游戏进程，不需要 API Key。
