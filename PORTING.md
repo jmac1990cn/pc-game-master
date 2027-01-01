@@ -339,3 +339,17 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
 - 将 `2.1.0-beta.1` ～ `2.1.0-beta.5` 汇总为正式版 `v2.1.0`：版本号 `2.1.0`（`native/Cargo.toml`、`native/Cargo.lock`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`），`app.rc` 的 FILEVERSION / PRODUCTVERSION 与文件 / 产品版本改为 `2.1.0.0`。
 - 新增 `.github/RELEASE_NOTES_v2.1.0.md`（正式版说明，汇总成就弹窗、五种样式、背景透明度滑条、成就自动截图与截图入口），`release.yml` 的 `body_path` 指向该文件；tag `v2.1.0` 不带 `-beta/-pre` 后缀，工作流自动发布为非预览版并设为 Latest。
 - README 去掉「预览版」标记，当前版本改为 **2.1.0**，成就弹窗说明锚点同步更新；各 beta 预览版 Release 保留为 Pre-release 存档。
+
+### v2.1.1：修复串流时全屏白光闪烁（渲染后端 glow → wgpu/DX12）（2027-01-01）
+
+- **现象**：Sunshine + Moonlight 串流本机时（Sunshine 熄灭物理屏、创建 ZakoVDD 虚拟显示器并捕获该画面），只有管家的**全屏模式**在串流端出现白光闪烁；桌面窗口模式正常，本机显示正常。其他软件与游戏串流正常。
+- **排查**：
+  - 读取本机 Sunshine 配置与日志：Foundation Sunshine 服务模式 + DDX 捕获，串流时物理显示器关闭、启用虚拟显示器（IddCx），`1280x800@60Hz` SDR，DDX 捕获虚拟显示器输出，AMF/AV1 编码。
+  - 管家原生版使用 `eframe` glow（OpenGL）后端；v2.0.2 曾通过 `padwake` 把「有手柄就 60fps 重绘」降为事件驱动 + 200ms 心跳，解决了本机全屏闪烁，但串流端仍白闪。
+  - 根因判断：Windows 上恰好铺满显示器的无边框 OpenGL 窗口会被显卡驱动当作独占全屏呈现（首次 SwapBuffers 后绕过 DWM 合成；`SDL` issue #11041/#12791、NVIDIA/AMD 社区均有记录）。本机物理屏能正常处理该路径；在 IddCx 虚拟显示器上该路径与桌面捕获（DXGI Desktop Duplication）不兼容，捕获端间歇拿到未合成帧 → 白光闪烁。DirectX 游戏走 DXGI 翻转模型（DWM 合成）所以不受影响，这也解释了「只有管家全屏、只在串流时」。
+- **修复**：
+  - `native/Cargo.toml`：`eframe` 特性 `glow` → `wgpu`，新增直接依赖 `wgpu = { version = "25", default-features = false, features = ["dx12"] }`（eframe 关闭了 wgpu 默认特性，需显式启用 DX12 后端）；`native/Cargo.lock` 由 cargo 重新生成。
+  - `native/src/main.rs`：`NativeOptions` 指定 `renderer: eframe::Renderer::Wgpu`（仅启用 wgpu 特性时也是默认值）。
+  - `native/src/app.rs`：重写 `clear_color()` 返回不透明 `theme::BG`（原 eframe 默认 `rgba_unmultiplied(12,12,12,180)` 半透明清屏），避免半透明清屏帧被采集发白。
+- **版本**：`native/Cargo.toml`、`native/Cargo.lock`、`native/assets/app.rc`（`2,1,1,0` / `2.1.1.0`）、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 统一升至 `2.1.1`；新增 `.github/RELEASE_NOTES_v2.1.1.md`，`release.yml` 的 `body_path` 指向该文件；README 当前版本改为 2.1.1、exe 体积说明改为约 15MB。
+- **验证**：本次在临时目录安装最小 Rust 工具链（`x86_64-pc-windows-gnu`，配合 MSYS2 binutils 的 `dlltool`），本地完成 `cargo check --release` 与 `cargo build --release`（产物约 15.1MB），并在桌面模式下实机启动确认 wgpu/DX12 初始化成功、界面与封面渲染正常（截图核对）。最终发布仍由 GitHub Actions（MSVC，`cargo build --release --locked`）构建。

@@ -1,6 +1,6 @@
 [package]
 name = "pc-game-master-native"
-version = "2.1.0"
+version = "2.1.1"
 description = "PC Game Master —— 原生 Rust (egui) 界面版"
 authors = ["王总"]
 license = "MIT"
@@ -12,7 +12,12 @@ name = "pc-game-master"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.32", default-features = false, features = ["glow"] }
+# 渲染后端用 wgpu（Windows 上走 DXGI/DX12 翻转模型，和游戏同一条呈现路径）。
+# 不再用 glow（OpenGL）：OpenGL 无边框全屏窗口在 Windows 上会被显卡驱动当作独占全屏处理，
+# 放到 Sunshine 虚拟显示器上呈现时，串流端会出现白光闪烁。
+eframe = { version = "0.32", default-features = false, features = ["wgpu"] }
+# eframe 把 wgpu 的默认特性关掉了，这里显式启用 DX12 后端（特性会与 eframe/egui-wgpu 合并）
+wgpu = { version = "25", default-features = false, features = ["dx12"] }
 egui = "0.32"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 serde = { version = "1", features = ["derive"] }

@@ -132,6 +132,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport,
+        // 走 DXGI/DX12（wgpu），不用 OpenGL：OpenGL 无边框全屏在虚拟显示器上串流会白屏闪烁
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
 

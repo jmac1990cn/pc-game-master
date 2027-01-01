@@ -1938,6 +1938,12 @@ pub(crate) fn devices_from(list_resp: &Value) -> Vec<(String, String)> {
 }
 
 impl eframe::App for App {
+    /// 每帧清屏用不透明的主题底色（eframe 默认是 alpha=180 的半透明深灰；
+    /// 透明/半透明清屏帧被串流采集到会发灰发白，这里直接铺成不透明底色）
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if self.first_frame {
             self.first_frame = false;
