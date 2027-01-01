@@ -365,3 +365,15 @@ cargo build --release  # 发布版：D:/rust/target/pc-game-master/release/pc-ga
 - **问题 3：手柄不能确认关机。** 「关机/重启/关闭」的确认弹窗 `power_confirm` 在 modal 层，手柄没有处理（桌面模式还会被提前 return）。`apply_gp_action` 开头新增 `power_confirm` 分支：A(South) 确认、B(East) 取消，桌面/大屏都生效；`handle_keys` 新增 Enter 确认（Esc 仍走 `hide_all_modals` 取消）。
 - **版本**：全部版本号到 `2.1.2`（`native/Cargo.toml`、`native/Cargo.lock`、`native/assets/app.rc` 的 `2,1,2,0`/`2.1.2.0`、`src-tauri` 三处、README 当前版本）；新增 `.github/RELEASE_NOTES_v2.1.2.md`，`release.yml` body_path 切换。
 - **验证**：临时工具链本地 `cargo check --release --locked` 通过并完整构建；实机冒烟：桌面模式启动、最小化 66 秒（屏保空闲设 1 分钟）后还原，PrintWindow 截图确认为正常首页（非屏保）且封面正常，工作集 761MB→13MB→36MB。
+
+### v2.1.3：修复启动后 700MB+ 内存占用（弹窗字体预加载）（2027-01-01）
+
+- **现象**：启动后常驻 700MB+，最小化后降到 20~30MB，还原后不回升。
+- **排查**：在临时工具链下给原生版挂计数分配器 + 阶段打点实测：空 `eframe/wgpu` 窗口基线工作集约 190MB（显卡驱动共享映射，glow 空窗口也约 200MB）；本程序在 `App::new` 之后 Rust 堆一路涨到约 530MB（活的小块分配，无大块），增长发生在后台线程而非界面绘制。逐项关闭后台子系统定位到 `toast::warm_up()` 启动的成就弹窗线程：`Scene::load()` 用 `fontdue::Font::from_bytes` 加载 msyh.ttc / msyhbd.ttc / simkai.ttf / palab.ttf —— fontdue 会遍历 cmap 把**全部字形的轮廓**解析进 `Vec<Glyph>`（每个字形内含顶点 Vec），CJK 字库展开后累计约 500MB 并常驻。
+- **修复**：
+  - `native/src/toast.rs`：字形栅格化从 `fontdue` 换成 `ab_glyph`（`FontVec` 仅保存原始字节，按需 `outline_glyph` + `draw` 栅格化当前字符，字形位图缓存到 1/4 像素精度）；`Face` 按 `ab_glyph` 以 `ascent - descent` 为缩放基准换算回 em 口径像素字号（`ab_px = px * height_units / units_per_em`），保证字号/排版与旧版一致。`xmin/ymin` 改用 `px_bounds()`（屏幕坐标系，`ymin` 为相对基线的顶部偏移）。
+  - 弹窗字体改为 `LazyFace` 懒加载（首次需要该字体时才从 `C:/Windows/Fonts` 读取），`Scene` 本身在首次弹窗时才 `Scene::load()`；`toast::warm_up()` 仍只负责提前创建线程/分层窗口。QQ 样式只用 title+number（约 12MB），Xbox/PS/Steam/Nintendo 样式只用 ui + ui_bold（约 37MB）。
+  - `native/Cargo.toml`：依赖 `fontdue = "0.9"` → `ab_glyph = "0.2"`（epaint 已传递依赖，锁文件仅移除 fontdue 及其独有依赖）。
+  - `native/src/images.rs`：纹理缓存键把路径分隔符统一为 `/`（修掉同一背景图正/反斜杠两种 URL 写法导致每帧缓存未命中的问题）。
+- **验证**：`cargo test --release toast::` 9 项通过；本地 GNU 工具链 `cargo build --release --locked` 通过；实机（桌面模式）启动工作集 760MB → **212MB**，最小化 7MB，还原 21MB；成就弹窗 `PCM_TOAST_DEMO` 截图核对 wow / xbox 两种样式排版正常（弹窗进程单独运行 24MB / 48MB，改前约 530MB）。
+- **版本**：统一升至 `2.1.3`（native Cargo.toml/lock、app.rc `2,1,3,0`，src-tauri 三处，README），新增 `.github/RELEASE_NOTES_v2.1.3.md`，`release.yml` body_path 切换。

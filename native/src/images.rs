@@ -63,7 +63,10 @@ impl ImageCache {
     /// 取（必要时解码加载）一张图；path 可以是 pcm 地址、本地路径或 file://
     pub fn get(&mut self, ctx: &Context, url_or_path: &str, max_w: u32, max_h: u32) -> Option<(TextureId, [u32; 2])> {
         let path = pcm_url_to_path(url_or_path)?;
-        let key = format!("{}|{}x{}", path, max_w, max_h);
+        // 缓存键统一用 `/`：同一文件可能以正斜杠 / 反斜杠两种路径写法传入（如背景补全前后），
+        // 不归一会缓存未命中，导致同一张背景图每帧重复解码 + 上传纹理
+        let key_path = path.replace('\\', "/");
+        let key = format!("{}|{}x{}", key_path, max_w, max_h);
         let tick = self.tick;
         if let Some(e) = self.entries.get_mut(&key) {
             e.used = tick;
@@ -88,7 +91,7 @@ impl ImageCache {
         let cost = (w as usize) * (h as usize) * 4;
         self.bytes += cost;
         self.entries.insert(
-            key,
+            key.clone(),
             Entry {
                 tex,
                 bytes: cost,
@@ -98,7 +101,7 @@ impl ImageCache {
             },
         );
         self.evict_if_needed();
-        self.entries.get(&format!("{}|{}x{}", path, max_w, max_h)).map(|e| (e.tex.id(), [e.w, e.h]))
+        self.entries.get(&key).map(|e| (e.tex.id(), [e.w, e.h]))
     }
 
     fn evict_if_needed(&mut self) {

@@ -231,7 +231,7 @@ impl Backend {
             ctx: Mutex::new(None),
             ach_watch: Mutex::new(None),
         });
-        // 预热弹窗线程（提前加载贴图与字体，避免首次成就弹窗等待）
+        // 预热弹窗线程（只建分层窗口并等待请求；贴图与字体首次弹窗时才加载，避免常驻内存）
         toast::warm_up();
         (me, rx)
     }

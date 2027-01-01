@@ -1,6 +1,6 @@
 //! 成就弹窗（Windows 原生实现）。
 //!
-//! - 渲染：纯软件光栅（自研合成器 + `fontdue` 字形光栅），不依赖 WebView2 / GPU 上下文；
+//! - 渲染：纯软件光栅（自研合成器 + `ab_glyph` 按需字形光栅），不依赖 WebView2 / GPU 上下文；
 //! - 窗口：独立 Win32 分层窗口（`WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
 //!   WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`），用 `UpdateLayeredWindow` 提交预乘 RGBA 位图。
 //!   它与主窗口最小化 / 内存回收完全无关，游戏运行时主窗口收起也照样弹；
@@ -505,28 +505,92 @@ fn draw_fallback_icon(cv: &mut Canvas, x: f32, y: f32, side: f32, s: f32) {
 
 /* ----------------------------- 文字排版 ----------------------------- */
 
-use fontdue::{Font, FontSettings, Metrics};
+use ab_glyph::{Font as _, FontVec, ScaleFont as _};
+
+/// 单个字形位图及其度量。
+/// `xmin` / `ymin` 为位图左上角相对字形原点（基线左端）的像素偏移，屏幕坐标系（y 向下为正）。
+struct Metrics {
+    xmin: i32,
+    ymin: i32,
+    width: usize,
+    height: usize,
+    advance_width: f32,
+}
 
 struct Face {
-    font: Font,
+    font: FontVec,
     cache: HashMap<(char, u32), (Metrics, Vec<u8>)>,
+    /// 字形缩放换算：ab_glyph 以「ascent - descent」为 1.0 缩放，原 fontdue 以 em 为 1.0；
+    /// 这里统一换算成 em 口径的像素字号，保证字号与改版前一致
+    units_per_em: f32,
+    height_units: f32,
 }
 
 impl Face {
-    fn new(font: Font) -> Self {
+    fn new(font: FontVec) -> Self {
+        let units_per_em = font.units_per_em().filter(|v| *v > 0.0).unwrap_or(1000.0);
+        let height_units = (font.ascent_unscaled() - font.descent_unscaled()).max(1.0);
         Face {
             font,
             cache: HashMap::new(),
+            units_per_em,
+            height_units,
         }
+    }
+    fn ab_px(&self, px: f32) -> f32 {
+        px * self.height_units / self.units_per_em
     }
     fn key(ch: char, px: f32) -> (char, u32) {
         (ch, (px * 4.0).round().max(1.0) as u32)
+    }
+    /// 按需栅格化单个字符：只解析当前字形的轮廓，不预加载整个字库
+    /// （fontdue 的 from_bytes 会把全部字形轮廓展开到 Vec，CJK 字体因此常驻数百 MB）
+    fn rasterize(&self, ch: char, size: f32) -> (Metrics, Vec<u8>) {
+        let font = &self.font;
+        let gid = font.glyph_id(ch);
+        let ab_size = self.ab_px(size);
+        let advance_width = font.as_scaled(ab_size).h_advance(gid);
+        let glyph = gid.with_scale_and_position(ab_size, ab_glyph::point(0.0, 0.0));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bb = outlined.px_bounds();
+            let w = bb.width() as usize;
+            let h = bb.height() as usize;
+            if w > 0 && h > 0 {
+                let mut bmp = vec![0u8; w * h];
+                outlined.draw(|x, y, cov| {
+                    let (x, y) = (x as usize, y as usize);
+                    if x < w && y < h {
+                        bmp[y * w + x] = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                });
+                return (
+                    Metrics {
+                        xmin: bb.min.x as i32,
+                        ymin: bb.min.y as i32,
+                        width: w,
+                        height: h,
+                        advance_width,
+                    },
+                    bmp,
+                );
+            }
+        }
+        (
+            Metrics {
+                xmin: 0,
+                ymin: 0,
+                width: 0,
+                height: 0,
+                advance_width,
+            },
+            Vec::new(),
+        )
     }
     fn cached(&mut self, ch: char, px: f32) -> &(Metrics, Vec<u8>) {
         let key = Self::key(ch, px);
         if !self.cache.contains_key(&key) {
             let size = key.1 as f32 / 4.0;
-            let raster = self.font.rasterize(ch, size);
+            let raster = self.rasterize(ch, size);
             self.cache.insert(key, raster);
         }
         self.cache.get(&key).unwrap()
@@ -538,24 +602,25 @@ impl Face {
         text.chars().map(|c| self.advance(c, px)).sum()
     }
     fn ascent_descent(&self, px: f32) -> (f32, f32) {
-        match self.font.horizontal_line_metrics(px) {
-            Some(m) => (m.ascent, m.descent),
-            None => (px * 0.88, -px * 0.24),
+        let scaled = self.font.as_scaled(self.ab_px(px));
+        let asc = scaled.ascent();
+        let desc = scaled.descent();
+        if asc.is_finite() && desc.is_finite() && asc > 0.0 {
+            (asc, desc)
+        } else {
+            (px * 0.88, -px * 0.24)
         }
     }
 }
 
 fn load_system_font(names: &[&str], collection_index: u32) -> Option<Face> {
     for name in names {
-        let path = std::path::Path::new("C:\\Windows\\Fonts").join(name);
+        let path = std::path::Path::new("C://Windows//Fonts").join(name);
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        let settings = FontSettings {
-            collection_index,
-            ..Default::default()
-        };
-        if let Ok(font) = Font::from_bytes(bytes, settings) {
+        // 只保存字体原始字节并解析索引；字形轮廓在真正绘制时按需读取
+        if let Ok(font) = FontVec::try_from_vec_and_index(bytes, collection_index) {
             return Some(Face::new(font));
         }
     }
@@ -584,7 +649,7 @@ fn draw_text(
         let h = m.height;
         if w > 0 && h > 0 && !bmp.is_empty() {
             let gx = (pen + m.xmin as f32).round() as i32;
-            let gy = (baseline - (m.ymin + m.height as i32) as f32).round() as i32;
+            let gy = baseline.round() as i32 + m.ymin;
             for row in 0..h {
                 for col in 0..w {
                     let cov = bmp[row * w + col] as f32 / 255.0;
@@ -1223,7 +1288,7 @@ fn render_styled_frame(
     let desc_cy = top + 42.0 * s;
 
     // 4.1 小标题 + 星形徽记
-    if let Some(face) = scene.fonts.ui_bold.as_mut() {
+    if let Some(face) = scene.fonts.ui_bold.get() {
         let star_r = 4.2 * s;
         draw_star(&mut cv, tx + star_r, eyebrow_cy, star_r, star_r * 0.44, th.accent, 1.0);
         let px = 10.2 * s;
@@ -1265,7 +1330,7 @@ fn render_styled_frame(
 
     // 4.4 描述（单行，超长省略）
     if has_desc {
-        if let Some(face) = scene.fonts.ui.as_mut() {
+        if let Some(face) = scene.fonts.ui.get() {
             let dpx = 11.2 * s;
             let desc = truncate_line(face, &content.desc, dpx, max_w);
             let (dasc, ddesc) = face.ascent_descent(dpx);
@@ -1289,12 +1354,41 @@ struct Assets {
     shine: Img,
 }
 
+/// 懒加载字体：首次真正需要绘制该类文字时才从系统字体目录读取，
+/// 避免启动 / 空闲时常驻几十 MB 的字体数据
+struct LazyFace {
+    names: &'static [&'static str],
+    index: u32,
+    loaded: Option<Face>,
+    tried: bool,
+}
+
+impl LazyFace {
+    fn new(names: &'static [&'static str], index: u32) -> Self {
+        LazyFace {
+            names,
+            index,
+            loaded: None,
+            tried: false,
+        }
+    }
+    fn get(&mut self) -> Option<&mut Face> {
+        if !self.tried {
+            self.tried = true;
+            self.loaded = load_system_font(self.names, self.index);
+        }
+        self.loaded.as_mut()
+    }
+}
+
 struct Fonts {
-    title: Option<Face>,
-    number: Option<Face>,
+    /// 魔兽样式的标题 / 小标题字体（楷体）
+    title: LazyFace,
+    /// 魔兽样式的盾牌数字（衬线粗体）
+    number: LazyFace,
     /// 非魔兽风格的界面字体（微软雅黑，覆盖中英文）
-    ui: Option<Face>,
-    ui_bold: Option<Face>,
+    ui: LazyFace,
+    ui_bold: LazyFace,
 }
 
 struct Scene {
@@ -1313,13 +1407,13 @@ impl Scene {
             shine: decode_image(include_bytes!("../assets/wow/shine.png")).expect("shine.png"),
         };
         let fonts = Fonts {
-            title: load_system_font(&["simkai.ttf", "msyh.ttc", "simsun.ttc"], 0),
-            number: load_system_font(
+            title: LazyFace::new(&["simkai.ttf", "msyh.ttc", "simsun.ttc"], 0),
+            number: LazyFace::new(
                 &["palab.ttf", "pala.ttf", "georgia.ttf", "simkai.ttf", "msyh.ttc"],
                 0,
             ),
-            ui: load_system_font(&["msyh.ttc", "segoeui.ttf", "simsun.ttc"], 0),
-            ui_bold: load_system_font(&["msyhbd.ttc", "seguisb.ttf", "segoeuib.ttf", "msyh.ttc"], 0),
+            ui: LazyFace::new(&["msyh.ttc", "segoeui.ttf", "simsun.ttc"], 0),
+            ui_bold: LazyFace::new(&["msyhbd.ttc", "seguisb.ttf", "segoeuib.ttf", "msyh.ttc"], 0),
         };
         Scene { assets, fonts }
     }
@@ -1476,7 +1570,7 @@ fn render_scene(
     );
 
     // 6) 小标题「获得成就」（深色楷体，压在金色铭牌上）
-    if let Some(face) = scene.fonts.title.as_mut() {
+    if let Some(face) = scene.fonts.title.get() {
         let px = 10.5 * s;
         let w = face.width(&content.label, px);
         let cy = card_y + 29.0 * s;
@@ -1545,7 +1639,7 @@ fn render_scene(
     }
 
     // 8) 盾牌数字：全球解锁百分比（金色衬线体）
-    if let Some(face) = scene.fonts.number.as_mut() {
+    if let Some(face) = scene.fonts.number.get() {
         let text = content.percent_text();
         let px = 13.0 * s;
         let w = face.width(&text, px);
@@ -1881,7 +1975,8 @@ mod imp {
                 crate::log::log("toast", "创建成就弹窗分层窗口失败，成就弹窗不可用");
                 return;
             }
-            let mut scene = Scene::load();
+            // 场景（贴图 + 字体）延迟到首次弹窗时才加载，空闲 / 游戏运行时不占用
+            let mut scene: Option<Scene> = None;
             let mut layer = Layer::new(hwnd);
             let mut queue: VecDeque<ToastRequest> = VecDeque::new();
             let mut active: Option<Active> = None;
@@ -1952,8 +2047,9 @@ mod imp {
                     if t >= TOTAL + 0.05 {
                         finished = true;
                     } else {
+                        let scene = scene.get_or_insert_with(Scene::load);
                         let canvas = render_scene(
-                            &mut scene,
+                            scene,
                             &a.content,
                             a.icon.as_ref(),
                             t,
@@ -2050,7 +2146,7 @@ mod tests {
     #[test]
     fn renders_wow_toast_frames() {
         let mut scene = Scene::load();
-        assert!(scene.fonts.title.is_some(), "需要系统楷体或微软雅黑字体");
+        assert!(scene.fonts.title.get().is_some(), "需要系统楷体或微软雅黑字体");
         let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
         let content = sample_content();
         let steady = render_scene(&mut scene, &content, Some(&icon_img), 2.0, 2.0, Style::Wow, 1.0);
@@ -2079,7 +2175,7 @@ mod tests {
     #[test]
     fn renders_platform_styles() {
         let mut scene = Scene::load();
-        assert!(scene.fonts.ui.is_some() && scene.fonts.ui_bold.is_some(), "需要微软雅黑或 Segoe UI 字体");
+        assert!(scene.fonts.ui.get().is_some() && scene.fonts.ui_bold.get().is_some(), "需要微软雅黑或 Segoe UI 字体");
         let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
         let content = sample_content();
         for style in [Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
@@ -2113,7 +2209,7 @@ mod tests {
     #[test]
     fn background_opacity_scales_card_only() {
         let mut scene = Scene::load();
-        assert!(scene.fonts.title.is_some() && scene.fonts.ui.is_some());
+        assert!(scene.fonts.title.get().is_some() && scene.fonts.ui.get().is_some());
         let icon_img = decode_image(include_bytes!("../assets/wow/sample-icon.png")).unwrap();
         let content = sample_content();
         for style in [Style::Wow, Style::Xbox, Style::PlayStation, Style::Steam, Style::Nintendo] {
